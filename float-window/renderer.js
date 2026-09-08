@@ -52,6 +52,7 @@ ipcRenderer.on('config-reloaded', async () => {
   warningGroupReady = false;
   alertPrev.clear();
   alertSatisfied.clear();
+  alertBoardTouched.clear();
   alertGroupSyncKey = '';
   alertTriggered.clear();
   tick();
@@ -142,6 +143,19 @@ function clsOf(percent) {
   return 'flat';
 }
 
+// 计算 A 股涨停价；港股及无法判断涨跌停限制的标的不参与开板提示。
+function calcLimitUp(code, name, yestclose) {
+  const market = String(code).slice(0, 2);
+  if (!['sh', 'sz', 'bj'].includes(market) || !(yestclose > 0)) return null;
+  const upper = String(name || '').toUpperCase();
+  let ratio = 0.1;
+  if (/ST|退/.test(upper)) ratio = 0.05;
+  else if (market === 'bj') ratio = 0.3;
+  else if (String(code).startsWith('sh68') || String(code).startsWith('sz30')) ratio = 0.2;
+  const tick = 0.01;
+  return Math.round((yestclose * (1 + ratio) + 1e-8) / tick) * tick;
+}
+
 async function fetchQuotes(codes) {
   // 行情走主进程 IPC（renderer XHR 受 CORS 限制，qt.gtimg.cn 会 Network Error）
   const buf = await ipcRenderer.invoke('fetch-quotes', codes);
@@ -163,6 +177,8 @@ async function fetchQuotes(codes) {
       price,
       percent,
       decimals,
+      yestclose: yestclose,
+      limitUp: calcLimitUp(code.toLowerCase(), arr[1], yestclose),
     };
   }).filter(Boolean);
 }
@@ -264,6 +280,7 @@ function render(quotes) {
 const alertTriggered = new Set(); // 当日已触发的预警 key（只触发一次）
 const alertPrev = new Map(); // 预警 key -> 上一 tick 的关系差值（价格-均线 / MA1-MA2 / 价格-阈值）
 const alertSatisfied = new Map(); // 预警 key -> 条件当前是否成立，用于自动分组
+const alertBoardTouched = new Set(); // 开板提示：当日是否曾触及涨停价
 const WARNING_GROUP = 'warning';
 let alertCheckDay = '';
 const dayClosesCache = new Map(); // code -> { closes: [..], day: 'YYYY-MM-DD' }
@@ -286,6 +303,7 @@ function alertLabel(al) {
     case 'ma_cross_down': return `MA${al.maN} 死叉 MA${al.maM}`;
     case 'cross_value_up': return `价格上穿 ${al.value}`;
     case 'cross_value_down': return `价格下穿 ${al.value}`;
+    case 'limit_open': return '涨停开板';
     default: return al.type;
   }
 }
@@ -311,12 +329,25 @@ async function ensureDayCloses(codes) {
 }
 function evaluateAlerts(quotes) {
   if (!cfg.alerts || !cfg.alerts.length) return;
-  const priceMap = new Map(quotes.map((q) => [q.code, q.price]));
   const evaluated = [];
   for (const al of cfg.alerts) {
-    const price = priceMap.get(al.code);
-    if (price === undefined || !dayClosesCache.has(al.code)) continue;
+    const quote = quotes.find((q) => q.code === al.code);
+    const price = quote && quote.price;
+    if (price === undefined) continue;
     const key = alertKey(al);
+    if (al.type === 'limit_open') {
+      const limitUp = quote.limitUp;
+      if (limitUp == null) continue;
+      const epsilon = Math.max(0.001, (quote.decimals > 2 ? 0.001 : 0.01) / 2);
+      if (price >= limitUp - epsilon) alertBoardTouched.add(key);
+      const isOpen = alertBoardTouched.has(key) && price < limitUp - epsilon;
+      if (isOpen && !alertTriggered.has(key)) fireAlert(al, price);
+      alertSatisfied.set(key, isOpen);
+      evaluated.push(al);
+      continue;
+    }
+    const needsDayCloses = al.type === 'cross_ma_up' || al.type === 'cross_ma_down' || al.type === 'ma_cross_up' || al.type === 'ma_cross_down';
+    if (needsDayCloses && !dayClosesCache.has(al.code)) continue;
     let cur;
     if (al.type === 'cross_ma_up' || al.type === 'cross_ma_down') {
       cur = price - maValue(al.code, al.maN, price);
@@ -396,6 +427,7 @@ function resetAlertDay() {
     alertTriggered.clear();
     alertPrev.clear();
     alertSatisfied.clear();
+    alertBoardTouched.clear();
     alertGroupSyncKey = '';
   }
 }
@@ -524,8 +556,12 @@ async function tick() {
     ]);
     updateMinuteMap(minuteRaw || {});
     render(quotes);
+    // 开板提示只依赖实时行情，可立即评估；均线类预警在日K收盘价准备好后再次评估。
+    evaluateAlerts(quotes);
     // 预警检测（异步拉取日K收盘后评估，不阻塞行情渲染）
-    const alertCodes = cfg.alerts && cfg.alerts.length ? [...new Set(cfg.alerts.map((a) => a.code))] : [];
+    const alertCodes = cfg.alerts && cfg.alerts.length
+      ? [...new Set(cfg.alerts.filter((a) => a.type !== 'limit_open').map((a) => a.code))]
+      : [];
     if (alertCodes.length) {
       ensureDayCloses(alertCodes).then(() => evaluateAlerts(quotes));
     }
@@ -1156,6 +1192,7 @@ document.getElementById('alertSave').addEventListener('click', () => {
   }).then(() => {
     alertPrev.clear();
     alertSatisfied.clear();
+    alertBoardTouched.clear();
     alertGroupSyncKey = '';
     renderAlertList();
   });
@@ -1184,6 +1221,7 @@ function deleteAlert(al) {
   }).then(() => {
     alertPrev.clear();
     alertSatisfied.clear();
+    alertBoardTouched.clear();
     alertGroupSyncKey = '';
     alertTriggered.clear();
     renderAlertList();
