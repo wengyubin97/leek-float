@@ -13,6 +13,7 @@ const SPARK_MIN_HEIGHT = SPARK_BASE_HEIGHT;
 const SPARK_MAX_HEIGHT = SPARK_BASE_HEIGHT * 5;
 const DEFAULT_UP_COLOR = '#f0c828';
 const DEFAULT_DOWN_COLOR = '#6fb1ff';
+const STOCK_PRICE_TICK = 0.01;
 function normalizeColor(value, fallback) {
   return /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value).toLowerCase() : fallback;
 }
@@ -152,8 +153,8 @@ function calcLimitUp(code, name, yestclose) {
   if (/ST|退/.test(upper)) ratio = 0.05;
   else if (market === 'bj') ratio = 0.3;
   else if (String(code).startsWith('sh68') || String(code).startsWith('sz30')) ratio = 0.2;
-  const tick = 0.01;
-  return Math.round((yestclose * (1 + ratio) + 1e-8) / tick) * tick;
+  // 涨停价按 0.01 元最小价位单位取整，再用价格判断，不用固定 10% 涨幅判断。
+  return Number((Math.round((yestclose * (1 + ratio) + Number.EPSILON) / STOCK_PRICE_TICK) * STOCK_PRICE_TICK).toFixed(2));
 }
 
 async function fetchQuotes(codes) {
@@ -338,9 +339,10 @@ function evaluateAlerts(quotes) {
     if (al.type === 'limit_open') {
       const limitUp = quote.limitUp;
       if (limitUp == null) continue;
-      const epsilon = Math.max(0.001, (quote.decimals > 2 ? 0.001 : 0.01) / 2);
-      if (price >= limitUp - epsilon) alertBoardTouched.add(key);
-      const isOpen = alertBoardTouched.has(key) && price < limitUp - epsilon;
+      const priceTick = Math.round((price + Number.EPSILON) / STOCK_PRICE_TICK);
+      const limitTick = Math.round((limitUp + Number.EPSILON) / STOCK_PRICE_TICK);
+      if (priceTick >= limitTick) alertBoardTouched.add(key);
+      const isOpen = alertBoardTouched.has(key) && priceTick < limitTick;
       if (isOpen && !alertTriggered.has(key)) fireAlert(al, price);
       alertSatisfied.set(key, isOpen);
       evaluated.push(al);
