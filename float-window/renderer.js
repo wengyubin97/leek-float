@@ -1668,21 +1668,66 @@ function drawSeries(ctx, series, toX, toY, color, lineWidth = 1) {
   ctx.stroke();
 }
 
-function drawSubchart(ctx, type, bars, indicators, x, y, width, height, toX, bw) {
-  const title = type === 'macd' ? 'MACD' : type === 'kdj' ? 'KDJ' : 'VOL';
+function getTradingSessionProgress(code, now = new Date()) {
+  const prefix = String(code || '').slice(0, 2).toLowerCase();
+  const minute = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+  if (prefix === 'hk') {
+    if (minute < 9 * 60 + 30) return { elapsed: 0, total: 330 };
+    if (minute < 12 * 60) return { elapsed: minute - (9 * 60 + 30), total: 330 };
+    if (minute < 13 * 60) return { elapsed: 150, total: 330 };
+    if (minute < 16 * 60) return { elapsed: 150 + minute - (13 * 60), total: 330 };
+    return { elapsed: 330, total: 330 };
+  }
+  if (!['sh', 'sz', 'bj'].includes(prefix)) return null;
+  if (minute < 9 * 60 + 30) return { elapsed: 0, total: 240 };
+  if (minute < 11 * 60 + 30) return { elapsed: minute - (9 * 60 + 30), total: 240 };
+  if (minute < 13 * 60) return { elapsed: 120, total: 240 };
+  if (minute < 15 * 60) return { elapsed: 120 + minute - (13 * 60), total: 240 };
+  return { elapsed: 240, total: 240 };
+}
+
+function getVirtualDailyVolume(bar, mode, code, now = new Date()) {
+  if (mode !== 'day' || !bar || !bar.date || Number(bar.volume) <= 0) return null;
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (String(bar.date).slice(0, 10) !== today) return null;
+  const session = getTradingSessionProgress(code, now);
+  if (!session || session.elapsed <= 0 || session.elapsed >= session.total) return null;
+  return Number(bar.volume) * session.total / session.elapsed;
+}
+
+function drawSubchart(ctx, type, bars, indicators, x, y, width, height, toX, bw, virtualVolumes) {
+  const title = type === 'macd' ? 'MACD' : type === 'kdj' ? 'KDJ' : 'VOL 实/虚';
   const frame = drawPanelFrame(ctx, x, y, width, height, title);
   const top = frame.top;
   const bottom = frame.bottom;
   const innerH = Math.max(bottom - top, 1);
   if (type === 'volume') {
-    const maxVolume = Math.max(...bars.map((b) => b.volume), 1);
+    const maxVolume = Math.max(...bars.map((b) => b.volume), ...virtualVolumes.filter((v) => Number.isFinite(v)), 1);
+    const barWidth = Math.max(bw * 0.64, 2);
     bars.forEach((bar, i) => {
       const barH = Math.max(1, (bar.volume / maxVolume) * (innerH - 3));
       ctx.fillStyle = bar.close >= bar.open ? C_UP : C_DOWN;
       ctx.globalAlpha = 0.7;
-      ctx.fillRect(toX(i) - Math.max(bw * 0.32, 1), bottom - barH, Math.max(bw * 0.64, 2), barH);
+      ctx.fillRect(toX(i) - barWidth / 2, bottom - barH, barWidth, barH);
       ctx.globalAlpha = 1;
     });
+    const virtualIndex = virtualVolumes.findIndex((value) => Number.isFinite(value));
+    if (virtualIndex >= 0) {
+      const virtualH = Math.max(1, (virtualVolumes[virtualIndex] / maxVolume) * (innerH - 3));
+      ctx.save();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 2]);
+      ctx.strokeRect(
+        toX(virtualIndex) - barWidth / 2 + 0.5,
+        bottom - virtualH + 0.5,
+        Math.max(barWidth - 1, 1),
+        Math.max(virtualH - 1, 1),
+      );
+      ctx.restore();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('白框=预测', x + 58, y + 11);
+    }
     return;
   }
   if (type === 'macd') {
@@ -1743,6 +1788,7 @@ function drawKline(ctx, w, h, bars, mode, total, dec, indicators, settings) {
   const plotBottom = padT + chartH + subcharts.length * (subH + gap);
   const maxP = Math.max(...bars.map((b) => b.high));
   const minP = Math.min(...bars.map((b) => b.low));
+  const virtualVolumes = bars.map((bar, i) => i === n - 1 ? getVirtualDailyVolume(bar, mode, chartCode) : null);
   const toX = (i) => padL + (i + 0.5) * bw;
   const toY = (p) => padT + (1 - (p - minP) / Math.max(maxP - minP, 1e-9)) * chartH;
 
@@ -1778,7 +1824,7 @@ function drawKline(ctx, w, h, bars, mode, total, dec, indicators, settings) {
 
   subcharts.forEach((type, index) => {
     const y = padT + chartH + gap + index * (subH + gap);
-    drawSubchart(ctx, type, bars, indicators, padL, y, w - padL - padR, subH, toX, bw);
+    drawSubchart(ctx, type, bars, indicators, padL, y, w - padL - padR, subH, toX, bw, virtualVolumes);
   });
 
   ctx.fillStyle = C_TEXT;
@@ -1815,6 +1861,7 @@ function drawKline(ctx, w, h, bars, mode, total, dec, indicators, settings) {
         `低 ${fmtPrice(bar.low, dec)} 收 ${fmtPrice(bar.close, dec)}  ${barPct >= 0 ? '+' : ''}${barPct.toFixed(2)}%`,
         `量 ${fmt(bar.volume)}`,
       ];
+      if (Number.isFinite(virtualVolumes[i])) lines.push(`预测全天量 ${fmt(virtualVolumes[i])}`);
       settings.maPeriods.forEach((period, maIndex) => lines.push(`MA${period} ${fmtPrice(indicators.ma[maIndex][i], dec)}`));
       lines.push(`DIF ${indicators.macd.dif[i].toFixed(3)} DEA ${indicators.macd.dea[i].toFixed(3)} MACD ${indicators.macd.hist[i].toFixed(3)}`);
       lines.push(`K ${indicators.kdj.k[i].toFixed(2)} D ${indicators.kdj.d[i].toFixed(2)} J ${indicators.kdj.j[i].toFixed(2)}`);
