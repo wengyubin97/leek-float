@@ -292,10 +292,10 @@ function copyGroupQuotes(groupName) {
   const now = new Date();
   const pad = (value) => String(value).padStart(2, '0');
   const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-  const lines = [`分组：${displayName}`, `时间：${timestamp}`, '个股名称\t涨跌幅'];
+  const lines = [`分组：${displayName}`, `时间：${timestamp}`, '个股名称\t涨跌幅\t价格'];
   if (members.length) {
     members.forEach((quote) => {
-      lines.push(`${quote.name}\t${sign(quote.percent)}${quote.percent.toFixed(2)}%`);
+      lines.push(`${quote.name}\t${sign(quote.percent)}${quote.percent.toFixed(2)}%\t${fmtPrice(quote.price, quote.decimals)}`);
     });
   } else {
     lines.push('暂无行情');
