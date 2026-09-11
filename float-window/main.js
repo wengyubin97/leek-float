@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, globalShortcut, Notification, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, globalShortcut, Notification, dialog, clipboard } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -30,23 +30,38 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   win.loadFile('index.html');
 
-  // 右键菜单（窗口级：刷新/导入导出/开发者工具/退出）
-  win.webContents.on('context-menu', () => {
-    Menu.buildFromTemplate([
-      { label: '统一设置…', click: () => win.webContents.send('open-settings') },
-      { type: 'separator' },
-      { label: '刷新数据', click: () => win.webContents.reload() },
-      { type: 'separator' },
-      { label: '导出配置…', click: () => exportConfig() },
-      { label: '导入配置…', click: () => importConfig() },
-      { type: 'separator' },
-      hotkeySubmenu(),
-      sparkHeightSubmenu(),
-      { type: 'separator' },
-      { label: '开发者工具', click: () => win.webContents.toggleDevTools() },
-      { type: 'separator' },
-      { label: '退出', click: () => app.quit() },
-    ]).popup({ window: win });
+  // 右键菜单（窗口级：分组复制/刷新/导入导出/开发者工具/退出）
+  win.webContents.on('context-menu', (_event, params) => {
+    const x = Number.isFinite(params.x) ? params.x : 0;
+    const y = Number.isFinite(params.y) ? params.y : 0;
+    const groupAtPoint = `(() => {
+      const node = document.elementFromPoint(${x}, ${y});
+      const row = node && node.closest('.group-header');
+      if (row) return row.dataset.name || null;
+      const stock = node && node.closest('.stock-row');
+      return stock ? (stock.dataset.group || null) : null;
+    })()`;
+    win.webContents.executeJavaScript(groupAtPoint, true).catch(() => null).then((groupName) => {
+      const copyItems = groupName
+        ? [{ label: `复制「${groupName === '__rest__' ? '全部' : groupName}」行情`, click: () => win && win.webContents.send('copy-group-quotes', groupName) }, { type: 'separator' }]
+        : [];
+      Menu.buildFromTemplate([
+        ...copyItems,
+        { label: '统一设置…', click: () => win.webContents.send('open-settings') },
+        { type: 'separator' },
+        { label: '刷新数据', click: () => win.webContents.reload() },
+        { type: 'separator' },
+        { label: '导出配置…', click: () => exportConfig() },
+        { label: '导入配置…', click: () => importConfig() },
+        { type: 'separator' },
+        hotkeySubmenu(),
+        sparkHeightSubmenu(),
+        { type: 'separator' },
+        { label: '开发者工具', click: () => win.webContents.toggleDevTools() },
+        { type: 'separator' },
+        { label: '退出', click: () => app.quit() },
+      ]).popup({ window: win });
+    });
   });
 
   win.on('closed', () => {
@@ -93,6 +108,9 @@ ipcMain.on('win-opacity', (_event, value) => {
   if (win && typeof value === 'number') {
     win.setOpacity(Math.max(0.15, Math.min(1, value)));
   }
+});
+ipcMain.on('copy-text', (_event, text) => {
+  clipboard.writeText(String(text || ''));
 });
 
 // 股票搜索（走主进程 Node http，绕过 renderer 的 CORS 限制）

@@ -251,13 +251,13 @@ function render(quotes) {
   const rest = quotes.filter((q) => !grouped.has(q.code));
   if (rest.length) {
     const collapsed = !!uiState.collapsed['__rest__'];
-    html += `<div class="group-row group-header" data-idx="${groups.length}"><span class="gmarker">${collapsed ? '▸' : '▾'}</span><span class="gname">全部(${rest.length})</span><span class="gavg"></span></div>`;
+    html += `<div class="group-row group-header" data-idx="${groups.length}" data-name="__rest__"><span class="gmarker">${collapsed ? '▸' : '▾'}</span><span class="gname">全部(${rest.length})</span><span class="gavg"></span></div>`;
     if (!collapsed) {
       const restSorted = uiState.stockSort ? rest.slice().sort((a, b) => b.percent - a.percent) : rest;
       html += restSorted
         .map(
           (m) =>
-            `<div class="stock-row${hasAlertTriggered(m.code) ? ' alerted' : ''}" title="${m.name}" data-code="${m.code}" data-name="${m.name}"><span class="sname">${formatName(m.name)}</span><canvas class="spark" data-code="${m.code}"></canvas><span class="sprice flat">${fmtPrice(m.price, m.decimals)}</span><span class="spct ${clsOf(m.percent)}">${sign(m.percent)}${m.percent.toFixed(2)}%</span><span class="alertbtn" title="设置预警">🔔</span><span class="del" title="删除股票">×</span></div>`
+            `<div class="stock-row${hasAlertTriggered(m.code) ? ' alerted' : ''}" title="${m.name}" data-code="${m.code}" data-name="${m.name}" data-group="__rest__"><span class="sname">${formatName(m.name)}</span><canvas class="spark" data-code="${m.code}"></canvas><span class="sprice flat">${fmtPrice(m.price, m.decimals)}</span><span class="spct ${clsOf(m.percent)}">${sign(m.percent)}${m.percent.toFixed(2)}%</span><span class="alertbtn" title="设置预警">🔔</span><span class="del" title="删除股票">×</span></div>`
         )
         .join('');
     }
@@ -276,6 +276,34 @@ function render(quotes) {
   const pad = (n) => (n < 10 ? `0${n}` : n);
   document.getElementById('updated').textContent = `${appVersion ? `v${appVersion} · ` : ''}更新 ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+
+function copyGroupQuotes(groupName) {
+  if (!lastQuotes) return;
+  let members;
+  let displayName = groupName;
+  if (groupName === '__rest__') {
+    const grouped = new Set(cfg.groupStocks.flatMap((items) => Array.isArray(items) ? items : []));
+    members = lastQuotes.filter((quote) => !grouped.has(quote.code));
+    displayName = '全部';
+  } else {
+    const group = currentGroups.find((item) => item.name === groupName);
+    members = group ? group.members : [];
+  }
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, '0');
+  const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const lines = [`分组：${displayName}`, `时间：${timestamp}`, '名称\t代码\t价格\t涨跌幅'];
+  if (members.length) {
+    members.forEach((quote) => {
+      lines.push(`${quote.name}\t${quote.code}\t${fmtPrice(quote.price, quote.decimals)}\t${sign(quote.percent)}${quote.percent.toFixed(2)}%`);
+    });
+  } else {
+    lines.push('暂无行情');
+  }
+  ipcRenderer.send('copy-text', lines.join('\n'));
+  ipcRenderer.send('notify', { title: '韭菜悬浮窗', body: `已复制「${displayName}」${members.length}只股票的价格和涨跌幅` });
+}
+ipcRenderer.on('copy-group-quotes', (_event, groupName) => copyGroupQuotes(groupName));
 
 // ---- 股价预警 ----
 const alertTriggered = new Set(); // 当日已触发的预警 key（只触发一次）
