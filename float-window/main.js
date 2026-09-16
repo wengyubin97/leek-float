@@ -362,7 +362,7 @@ ipcMain.handle('fetch-day-closes', async (_event, codes) => {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
-        const resp = await searchAxios.get('https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=' + code + ',day,,,60,qfq', {
+        const resp = await searchAxios.get('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=' + code + ',day,,,60,qfq', {
           timeout: 8000,
           headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
         });
@@ -380,7 +380,7 @@ ipcMain.handle('fetch-day-closes', async (_event, codes) => {
 
 // 日/周/月 K线（前复权，走主进程绕过 renderer CORS）
 ipcMain.handle('fetch-kline', async (_event, { code, period }) => {
-  const resp = await searchAxios.get('https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=' + code + ',' + period + ',,,320,qfq', {
+  const resp = await searchAxios.get('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=' + code + ',' + period + ',,,320,qfq', {
     timeout: 8000,
     headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
   });
