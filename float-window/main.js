@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, globalShortcut, Notification, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Tray, nativeImage, globalShortcut, Notification, dialog, clipboard, net, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -113,19 +113,166 @@ ipcMain.on('copy-text', (_event, text) => {
   clipboard.writeText(String(text || ''));
 });
 
-// 股票搜索（走主进程 Node http，绕过 renderer 的 CORS 限制）
-const searchAxios = require('axios');
-// 显式不走任何代理（Node 默认不读系统代理，此处防御环境变量干扰；保证关代理也能用）
-searchAxios.defaults.proxy = false;
-ipcMain.handle('search-stocks', async (_event, keyword) => {
-  const resp = await searchAxios.get('https://proxy.finance.qq.com/ifzqgtimg/appstock/smartbox/search/get', {
-    params: { q: keyword },
-    timeout: 8000,
-  });
-  return (resp.data && resp.data.data && resp.data.data.stock) || [];
-});
 
-// ---- 配置读写：存到 userData/config.json（打包后 app.asar 内不可写） ----
+// HTTPS market APIs use Electron's default session, configured for direct connections below.
+const quoteAxios = require('axios');
+const iconv = require('iconv-lite');
+const TENCENT_HEADERS = { Accept: 'application/json, text/plain, */*' };
+
+async function requestText(url, timeout = 5000, referrer = 'https://gu.qq.com/') {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await net.fetch(url, {
+      method: 'GET',
+      headers: TENCENT_HEADERS,
+      referrer,
+      signal: controller.signal,
+    });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+    }
+    const charsetMatch = /charset\s*=\s*["']?([^;"']+)/i.exec(response.headers.get('content-type') || '');
+    const text = iconv.decode(bytes, charsetMatch ? charsetMatch[1].trim() : 'utf8').replace(/^\uFEFF/, '').trim();
+    if (!text) throw new Error('接口返回空内容');
+    return text;
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error(`请求超时（${Math.ceil(timeout / 1000)} 秒）`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeEscapedText(value) {
+  return String(value || '').replace(/\\+u([0-9a-f]{4})|\\u\{([0-9a-f]{1,6})\}/gi, (match, codeUnit, codePoint) => {
+    const value = parseInt(codeUnit || codePoint, 16);
+    return value <= 0x10ffff ? String.fromCodePoint(value) : match;
+  });
+}
+
+function parseTencentSmartbox(text) {
+  const match = /\bv_hint\s*=\s*["']([^"']*)["']/.exec(text);
+  if (!match) throw new Error('腾讯 Smartbox 返回格式异常');
+  return match[1].split('^').filter(Boolean).map((row) => {
+    const fields = row.split('~').map((field) => field.trim());
+    const prefixed = /^(sh|sz|bj|hk)([0-9a-z]+)$/i.exec(fields[0] || '');
+    const market = (prefixed ? prefixed[1] : fields[0] || '').toLowerCase();
+    const rawCode = prefixed ? prefixed[2] : fields[1] || '';
+    const code = rawCode.replace(/^(sh|sz|bj|hk)/i, '');
+    const name = prefixed ? fields[1] : fields[2];
+    return [market, code, decodeEscapedText(name || code)];
+  }).filter(([market, code]) => ['sh', 'sz', 'bj', 'hk'].includes(market) && !!code);
+}
+
+function parseEastmoneySearch(body) {
+  const rows = body && body.QuotationCodeTable && body.QuotationCodeTable.Data;
+  if (!Array.isArray(rows)) throw new Error('东方财富搜索返回格式异常');
+  return rows.map((item) => {
+    const code = String(item.Code || (item.QuoteID || '').split('.')[1] || '');
+    const marketId = String(item.MktNum || (item.QuoteID || '').split('.')[0] || '');
+    let market = marketId === '1' ? 'sh' : marketId === '0' ? 'sz' : marketId === '116' ? 'hk' : '';
+    if (market === 'sz' && (/北交所|北证/.test(String(item.SecurityTypeName || '')) || /^(4|8|920)/.test(code))) {
+      market = 'bj';
+    }
+    return [market, code, decodeEscapedText(item.Name || code)];
+  }).filter(([market, code]) => ['sh', 'sz', 'bj', 'hk'].includes(market) && !!code);
+}
+
+async function requestTencentJson(url, timeout = 8000, referrer = 'https://gu.qq.com/') {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await net.fetch(url, {
+      method: 'GET',
+      headers: TENCENT_HEADERS,
+      referrer,
+      signal: controller.signal,
+    });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`);
+    }
+    const charsetMatch = /charset\s*=\s*["']?([^;"']+)/i.exec(response.headers.get('content-type') || '');
+    const text = iconv.decode(bytes, charsetMatch ? charsetMatch[1].trim() : 'utf8').replace(/^\uFEFF/, '').trim();
+    if (!text) throw new Error('接口返回空内容');
+    try {
+      return JSON.parse(text);
+    } catch (_err) {
+      throw new Error('接口返回内容不是有效 JSON');
+    }
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error(`请求超时（${Math.ceil(timeout / 1000)} 秒）`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestTencentJsonWithFallback(label, endpoints, isValid) {
+  const errors = [];
+  for (const endpoint of endpoints) {
+    try {
+      const body = await requestTencentJson(endpoint.url);
+      if (!isValid(body)) throw new Error('接口返回结构不完整');
+      return body;
+    } catch (err) {
+      errors.push(`${endpoint.host}: ${err.message || err}`);
+    }
+  }
+  throw new Error(`${label}请求失败（${errors.join('；')}）`);
+}
+
+function hasMinutePayload(body, code) {
+  const lines = body && body.data && body.data[code] && body.data[code].data && body.data[code].data.data;
+  return Array.isArray(lines);
+}
+
+function klineRows(body, code, period) {
+  const stock = body && body.data && body.data[code];
+  if (!stock) return null;
+  const adjustedRows = stock[`qfq${period}`];
+  if (Array.isArray(adjustedRows) && adjustedRows.length) return adjustedRows;
+  return stock[period] || adjustedRows;
+}
+function hasKlinePayload(body, code, period) {
+  const rows = klineRows(body, code, period);
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+ipcMain.handle('search-stocks', async (_event, keyword) => {
+  const errors = [];
+  try {
+    const url = new URL('https://smartbox.gtimg.cn/s3/');
+    url.searchParams.set('v', '2');
+    url.searchParams.set('t', 'all');
+    url.searchParams.set('c', '1');
+    url.searchParams.set('q', keyword);
+    const stocks = parseTencentSmartbox(await requestText(url.toString(), 4000));
+    if (stocks.length) return stocks;
+  } catch (err) {
+    errors.push(`腾讯 Smartbox: ${err.message || err}`);
+  }
+
+  let eastmoneyResponded = false;
+  for (const host of ['searchapi.eastmoney.com', 'searchadapter.eastmoney.com']) {
+    try {
+      const url = new URL(`https://${host}/api/suggest/get`);
+      url.searchParams.set('input', keyword);
+      url.searchParams.set('type', '14');
+      url.searchParams.set('count', '10');
+      url.searchParams.set('token', 'D43BF722C8E33BDC906FB84D85E326E8');
+      const stocks = parseEastmoneySearch(await requestTencentJson(url.toString(), 4000, 'https://quote.eastmoney.com/'));
+      eastmoneyResponded = true;
+      if (stocks.length) return stocks;
+    } catch (err) {
+      errors.push(`${host}: ${err.message || err}`);
+    }
+  }
+  if (eastmoneyResponded) return [];
+  throw new Error(`股票搜索失败：${errors.join('；')}`);
+});
 function configFile() {
   return path.join(app.getPath('userData'), 'config.json');
 }
@@ -321,11 +468,12 @@ async function importConfig() {
 
 // 腾讯行情（走主进程 Node http，绕过 renderer 的 CORS/Network Error）
 ipcMain.handle('fetch-quotes', async (_event, codes) => {
-  const resp = await searchAxios.get('http://qt.gtimg.cn/q=', {
+  const resp = await quoteAxios.get('http://qt.gtimg.cn/q=', {
     responseType: 'arraybuffer',
     params: { q: codes.join(','), fmt: 'json' },
     timeout: 8000,
     headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
+    proxy: false,
     family: 4, // 强制 IPv4（本机 DNS 仅返回 IPv6 导致 getaddrinfo 失败）
   });
   return resp.data; // Buffer
@@ -334,27 +482,26 @@ ipcMain.handle('fetch-quotes', async (_event, codes) => {
 // 分时数据（每只股一次请求，并发拉取；供列表缩略图）
 ipcMain.handle('fetch-minute', async (_event, codes) => {
   const result = {};
+  const errors = {};
   let idx = 0;
   const worker = async () => {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
-        // 用 ifzq.gtimg.cn（web.ifzq.gtimg.cn 的 minute 端点已下线返回 501）
-        const resp = await searchAxios.get('https://ifzq.gtimg.cn/appstock/app/minute/query?code=' + code, {
-          timeout: 8000,
-          headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
-        });
-        result[code] = resp.data;
+        // The web.ifzq minute endpoint returns 501; keep ifzq first and use the QQ proxy host as fallback.
+        result[code] = await requestTencentJsonWithFallback('分时', [
+          { host: 'ifzq.gtimg.cn', url: `https://ifzq.gtimg.cn/appstock/app/minute/query?code=${encodeURIComponent(code)}` },
+          { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query?code=${encodeURIComponent(code)}` },
+        ], (body) => hasMinutePayload(body, code));
       } catch (err) {
-        // 单只失败跳过，不影响其它
+        errors[code] = err.message || String(err);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(6, codes.length) }, worker));
+  if (Object.keys(errors).length) result.errors = errors;
   return result;
 });
-
-// 日K收盘价（供预警均线计算，前复权）
 ipcMain.handle('fetch-day-closes', async (_event, codes) => {
   const result = {};
   let idx = 0;
@@ -362,48 +509,44 @@ ipcMain.handle('fetch-day-closes', async (_event, codes) => {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
-        const resp = await searchAxios.get('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=' + code + ',day,,,60,qfq', {
-          timeout: 8000,
-          headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
-        });
-        const stock = resp.data && resp.data.data && resp.data.data[code];
-        const rows = (stock && (stock.qfqday || stock.day)) || [];
+        const param = `${code},day,,,60,qfq`;
+        const body = await requestTencentJsonWithFallback('日 K 线', [
+          { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${param}` },
+          { host: 'web.ifzq.gtimg.cn', url: `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${param}` },
+        ], (data) => hasKlinePayload(data, code, 'day'));
+        const rows = klineRows(body, code, 'day') || [];
         result[code] = rows.map((r) => parseFloat(r[2])).filter((v) => !isNaN(v));
       } catch (err) {
-        // 单只失败跳过
+        console.warn(`日 K 线收盘价预取失败 ${code}: ${err.message || err}`);
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, codes.length) }, worker));
   return result;
 });
-
-// 日/周/月 K线（前复权，走主进程绕过 renderer CORS）
 ipcMain.handle('fetch-kline', async (_event, { code, period }) => {
-  const resp = await searchAxios.get('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=' + code + ',' + period + ',,,320,qfq', {
-    timeout: 8000,
-    headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
-  });
-  return resp.data;
+  const param = `${code},${period},,,320,qfq`;
+  return requestTencentJsonWithFallback(`${period} K 线`, [
+    { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${param}` },
+    { host: 'web.ifzq.gtimg.cn', url: `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${param}` },
+  ], (body) => hasKlinePayload(body, code, period));
 });
-
-// 分钟K线（mkline，走主进程绕过 renderer CORS）
 ipcMain.handle('fetch-mkline', async (_event, { code, period }) => {
-  const resp = await searchAxios.get('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=' + code + ',' + period + ',,320', {
-    timeout: 8000,
-    headers: { 'User-Agent': 'Mozilla/5.0', Referer: 'https://gu.qq.com/' },
-  });
-  return resp.data;
+  const param = `${code},${period},,320`;
+  return requestTencentJsonWithFallback(`${period} 分钟 K 线`, [
+    { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=${param}` },
+    { host: 'ifzq.gtimg.cn', url: `https://ifzq.gtimg.cn/appstock/app/kline/mkline?param=${param}` },
+  ], (body) => hasKlinePayload(body, code, period));
 });
-
-// 系统通知（预警触发）
 ipcMain.on('notify', (_event, { title, body }) => {
   if (Notification.isSupported()) {
     new Notification({ title, body }).show();
   }
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // Do not inherit the Windows/Clash system proxy. net.fetch uses defaultSession.
+  await session.defaultSession.setProxy({ mode: 'direct' });
   app.setAppUserModelId('com.wengyubin.leekfundfloat'); // 打包版系统通知正确显示
   createWindow();
   createTray();
