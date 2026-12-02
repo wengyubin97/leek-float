@@ -1497,8 +1497,27 @@ const chartCanvas = document.getElementById('chartCanvas');
 const chartTitleEl = document.getElementById('chartTitle');
 const chartLegendEl = document.getElementById('chartLegend');
 const chartInfoEl = document.getElementById('chartInfo');
+const footerEl = document.getElementById('footer');
+const footerCurrentPriceEl = document.getElementById('footerCurrentPrice');
 const rangeStatsEl = document.getElementById('rangeStats');
 const rangeStatsTextEl = document.getElementById('rangeStatsText');
+
+function setFooterCurrentPrice(price, decimals, changePct) {
+  if (!Number.isFinite(price) || !Number.isFinite(changePct)) {
+    clearFooterCurrentPrice();
+    return;
+  }
+  footerCurrentPriceEl.textContent = `现价 ${fmtPrice(price, decimals)} · ${sign(changePct)}${changePct.toFixed(2)}%`;
+  footerCurrentPriceEl.className = `footer-current-price ${clsOf(changePct)}`;
+  footerEl.classList.add('has-current-price');
+}
+
+function clearFooterCurrentPrice() {
+  footerCurrentPriceEl.textContent = '';
+  footerCurrentPriceEl.className = 'footer-current-price';
+  footerEl.classList.remove('has-current-price');
+}
+
 let chartCode = null;
 let chartName = '';
 let chartMode = 'minute';
@@ -1808,6 +1827,7 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
   const currentPrice = points[points.length - 1].price;
   const currentPriceY = toY(lastPct);
   const currentPriceColor = lastPct >= 0 ? C_UP : C_DOWN;
+  setFooterCurrentPrice(currentPrice, dec, lastPct);
   ctx.save();
   ctx.strokeStyle = currentPriceColor;
   ctx.globalAlpha = 0.75;
@@ -1859,7 +1879,7 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
     ctx.fillText(`${t.slice(0, 2)}:${t.slice(2, 4)}`, toX(i) - 12, h - 6);
   });
 
-  chartLegendEl.textContent = `显示 ${points.length}/${total} · 现价 ${fmtPrice(currentPrice, dec)}  昨收 ${fmtPrice(prevClose, dec)}  ${lastPct >= 0 ? '+' : ''}${lastPct.toFixed(2)}%`;
+  chartLegendEl.textContent = `显示 ${points.length}/${total} · 昨收 ${fmtPrice(prevClose, dec)}  ${lastPct >= 0 ? '+' : ''}${lastPct.toFixed(2)}%`;
 
   lastGeom = {
     mode: 'minute',
@@ -2381,6 +2401,7 @@ function renderChart() {
     drawMinute(ctx, w, h, { prevClose: data.prevClose, points: visible }, data.points.length, prevVol, data.dec);
     lastGeom.viewStart = start;
   } else {
+    clearFooterCurrentPrice();
     klineMax = data.length;
     if (klineCount > klineMax) klineCount = klineMax;
     klineOffset = Math.min(klineOffset, Math.max(0, klineMax - klineCount));
@@ -2454,6 +2475,7 @@ function switchChartStock(step) {
 
 function setChartPeriod(mode) {
   if (!CHART_PERIODS.includes(mode)) return;
+  clearFooterCurrentPrice();
   resetRangeSelection();
   chartMode = mode;
   uiState.chartPeriod = mode;
@@ -2476,6 +2498,7 @@ function switchChartPeriod(step) {
 
 function openChart(code, name, groupName) {
   resetRangeSelection();
+  clearFooterCurrentPrice();
   if (groupName !== undefined) {
     chartGroupItems = chartItemsForGroup(groupName);
     chartMode = uiState.chartPeriod || 'minute';
@@ -2503,6 +2526,7 @@ function openChart(code, name, groupName) {
 
 function closeChart() {
   resetRangeSelection();
+  clearFooterCurrentPrice();
   chartView.classList.remove('show');
   document.getElementById('list').style.display = '';
   chartCode = null;
