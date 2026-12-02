@@ -1819,19 +1819,6 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
   ctx.stroke();
   ctx.restore();
 
-  const currentPriceLabel = `现价 ${fmtPrice(currentPrice, dec)}`;
-  const tagWidth = ctx.measureText(currentPriceLabel).width + 8;
-  const tagHeight = 14;
-  const tagX = Math.max(padL, w - padR - tagWidth);
-  const tagY = Math.min(Math.max(currentPriceY - tagHeight / 2, padT), padT + chartH - tagHeight);
-  ctx.save();
-  ctx.fillStyle = 'rgba(16,16,20,0.92)';
-  ctx.fillRect(tagX, tagY, tagWidth, tagHeight);
-  ctx.fillStyle = currentPriceColor;
-  ctx.textAlign = 'right';
-  ctx.fillText(currentPriceLabel, w - padR - 4, tagY + 10);
-  ctx.restore();
-
   ctx.fillStyle = lastPct >= 0 ? C_UP : C_DOWN;
   ctx.beginPath();
   ctx.arc(toX(points.length - 1), toY(lastPct), 2.2, 0, Math.PI * 2);
@@ -1872,7 +1859,7 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
     ctx.fillText(`${t.slice(0, 2)}:${t.slice(2, 4)}`, toX(i) - 12, h - 6);
   });
 
-  chartLegendEl.textContent = `显示 ${points.length}/${total} · 昨收 ${fmtPrice(prevClose, dec)}  现价 ${fmtPrice(points[points.length - 1].price, dec)}  ${lastPct >= 0 ? '+' : ''}${lastPct.toFixed(2)}%`;
+  chartLegendEl.textContent = `显示 ${points.length}/${total} · 现价 ${fmtPrice(currentPrice, dec)}  昨收 ${fmtPrice(prevClose, dec)}  ${lastPct >= 0 ? '+' : ''}${lastPct.toFixed(2)}%`;
 
   lastGeom = {
     mode: 'minute',
