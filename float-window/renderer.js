@@ -1805,6 +1805,33 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
     ctx.stroke();
   }
   const lastPct = pcts[pcts.length - 1];
+  const currentPrice = points[points.length - 1].price;
+  const currentPriceY = toY(lastPct);
+  const currentPriceColor = lastPct >= 0 ? C_UP : C_DOWN;
+  ctx.save();
+  ctx.strokeStyle = currentPriceColor;
+  ctx.globalAlpha = 0.75;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.moveTo(padL, currentPriceY);
+  ctx.lineTo(w - padR, currentPriceY);
+  ctx.stroke();
+  ctx.restore();
+
+  const currentPriceLabel = `现价 ${fmtPrice(currentPrice, dec)}`;
+  const tagWidth = ctx.measureText(currentPriceLabel).width + 8;
+  const tagHeight = 14;
+  const tagX = Math.max(padL, w - padR - tagWidth);
+  const tagY = Math.min(Math.max(currentPriceY - tagHeight / 2, padT), padT + chartH - tagHeight);
+  ctx.save();
+  ctx.fillStyle = 'rgba(16,16,20,0.92)';
+  ctx.fillRect(tagX, tagY, tagWidth, tagHeight);
+  ctx.fillStyle = currentPriceColor;
+  ctx.textAlign = 'right';
+  ctx.fillText(currentPriceLabel, w - padR - 4, tagY + 10);
+  ctx.restore();
+
   ctx.fillStyle = lastPct >= 0 ? C_UP : C_DOWN;
   ctx.beginPath();
   ctx.arc(toX(points.length - 1), toY(lastPct), 2.2, 0, Math.PI * 2);
