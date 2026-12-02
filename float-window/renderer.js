@@ -8,6 +8,7 @@ const QUOTE_URL = 'https://qt.gtimg.cn/q=';
 const POLL_INTERVAL = 5000; // 行情轮询 5 秒
 const CHART_PERIODS = ['minute', 'm1', 'm5', 'm15', 'm60', 'm120', 'day', 'week', 'month'];
 const SORT_MODES = ['default', 'percent', 'speed1m'];
+const BACKGROUND_MODES = ['black', 'white', 'transparent', 'custom'];
 const UP_COLOR_CLS = 'up';
 const DOWN_COLOR_CLS = 'down';
 const SPARK_BASE_HEIGHT = 26;
@@ -15,6 +16,7 @@ const SPARK_MIN_HEIGHT = SPARK_BASE_HEIGHT;
 const SPARK_MAX_HEIGHT = SPARK_BASE_HEIGHT * 5;
 const DEFAULT_UP_COLOR = '#f0c828';
 const DEFAULT_DOWN_COLOR = '#6fb1ff';
+const DEFAULT_BACKGROUND_COLOR = '#303036';
 const STOCK_PRICE_TICK = 0.01;
 function normalizeColor(value, fallback) {
   return /^#[0-9a-f]{6}$/i.test(String(value || '')) ? String(value).toLowerCase() : fallback;
@@ -102,6 +104,8 @@ function loadUIState() {
       pinned: s.pinned || [],
       groupSortMode: SORT_MODES.includes(s.groupSortMode) ? s.groupSortMode : (s.groupSort ? 'percent' : 'default'),
       stockSortMode: SORT_MODES.includes(s.stockSortMode) ? s.stockSortMode : (s.stockSort ? 'percent' : 'default'),
+      backgroundMode: BACKGROUND_MODES.includes(s.backgroundMode) ? s.backgroundMode : 'black',
+      backgroundColor: normalizeColor(s.backgroundColor, DEFAULT_BACKGROUND_COLOR),
       bw: !!s.bw,
       chartPeriod: CHART_PERIODS.includes(s.chartPeriod) ? s.chartPeriod : 'minute',
       opacity: Math.max(15, Math.min(100, Number(s.opacity) || 92)),
@@ -118,7 +122,7 @@ function loadUIState() {
   } catch (err) {
     console.error('读取界面状态失败：', err.message);
     return {
-      collapsed: {}, pinned: [], groupSortMode: 'default', stockSortMode: 'default', bw: false, chartPeriod: 'minute', opacity: 92, sparkH: SPARK_BASE_HEIGHT,
+      collapsed: {}, pinned: [], groupSortMode: 'default', stockSortMode: 'default', backgroundMode: 'black', backgroundColor: DEFAULT_BACKGROUND_COLOR, bw: false, chartPeriod: 'minute', opacity: 92, sparkH: SPARK_BASE_HEIGHT,
       upColor: DEFAULT_UP_COLOR, downColor: DEFAULT_DOWN_COLOR,
       chart: { maPeriods: [5, 10, 20], macd: { fast: 12, slow: 26, signal: 9 }, kdj: { period: 9, k: 3, d: 3 }, subcharts: ['volume', 'macd'] },
     };
@@ -684,7 +688,7 @@ function drawSpark(canvas, record) {
 
   // 零轴虚线（仅当 0 落在可见区间内）
   if (midY >= padT && midY <= padT + chartH) {
-    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.strokeStyle = document.body.classList.contains('light-background') ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.25)';
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
@@ -1301,6 +1305,11 @@ function syncSettingsHotkey(status) {
   state.textContent = status.registered ? `${status.active} 已注册` : '当前快捷键未注册';
   state.className = status.registered ? 'ok' : 'error';
 }
+function syncBackgroundSettings() {
+  document.getElementById('settingsBackgroundMode').value = uiState.backgroundMode;
+  document.getElementById('settingsBackgroundColor').value = uiState.backgroundColor;
+  document.getElementById('settingsBackgroundCustom').style.display = uiState.backgroundMode === 'custom' ? 'flex' : 'none';
+}
 function openSettingsPanel() {
   settingsReturnChart = !!chartCode;
   settingsPanelEl.classList.add('show');
@@ -1314,6 +1323,7 @@ function openSettingsPanel() {
   document.getElementById('settingsOpacity').value = document.getElementById('opacitySlider').value;
   document.getElementById('settingsOpacityV').textContent = `${document.getElementById('settingsOpacity').value}%`;
   document.getElementById('settingsBw').checked = uiState.bw;
+  syncBackgroundSettings();
   document.getElementById('settingsGroupSort').value = uiState.groupSortMode;
   document.getElementById('settingsStockSort').value = uiState.stockSortMode;
   syncSparkSettings();
@@ -1347,6 +1357,24 @@ document.getElementById('settingsOpacity').addEventListener('input', (e) => {
   document.getElementById('opacitySlider').value = value;
   document.getElementById('settingsOpacityV').textContent = `${value}%`;
   ipcRenderer.send('win-opacity', value / 100);
+});
+document.getElementById('settingsBackgroundMode').addEventListener('change', (e) => {
+  if (!BACKGROUND_MODES.includes(e.target.value)) return;
+  uiState.backgroundMode = e.target.value;
+  saveUIState();
+  applyBackgroundTheme();
+  syncBackgroundSettings();
+  if (lastQuotes) render(lastQuotes);
+  if (chartCode && lastChartData) renderChart();
+});
+document.getElementById('settingsBackgroundColor').addEventListener('input', (e) => {
+  uiState.backgroundColor = normalizeColor(e.target.value, DEFAULT_BACKGROUND_COLOR);
+  uiState.backgroundMode = 'custom';
+  saveUIState();
+  applyBackgroundTheme();
+  syncBackgroundSettings();
+  if (lastQuotes) render(lastQuotes);
+  if (chartCode && lastChartData) renderChart();
 });
 document.getElementById('settingsBw').addEventListener('change', (e) => {
   uiState.bw = e.target.checked;
@@ -1541,28 +1569,68 @@ const chartLoading = new Set();
 const MINUTE_K_PERIODS = new Set(['m1', 'm5', 'm15', 'm60', 'm120']);
 let C_UP = DEFAULT_UP_COLOR; // 涨色
 let C_DOWN = DEFAULT_DOWN_COLOR; // 跌色
-const C_AVG = '#e8e8e8'; // 均价线=白（与涨色区分）
-const C_GRID = 'rgba(255,255,255,0.10)';
-const C_TEXT = '#b8b8b8';
-const C_MA5 = '#ff9f43';
-const C_MA10 = '#4dd0e1';
-const C_MA20 = '#c88fff';
+let C_AVG = '#e8e8e8'; // 均价线=白（与涨色区分）
+let C_GRID = 'rgba(255,255,255,0.10)';
+let C_TEXT = '#b8b8b8';
+let C_MA5 = '#ff9f43';
+let C_MA10 = '#4dd0e1';
+let C_MA20 = '#c88fff';
+
+function colorBrightness(color) {
+  const normalized = normalizeColor(color, '#000000').slice(1);
+  const r = parseInt(normalized.slice(0, 2), 16);
+  const g = parseInt(normalized.slice(2, 4), 16);
+  const b = parseInt(normalized.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function readableOnLightBackground(color) {
+  const normalized = normalizeColor(color, '#000000');
+  const brightness = colorBrightness(normalized);
+  if (brightness < 0.55) return normalized;
+  const factor = brightness > 0.72 ? 0.55 : 0.68;
+  const channels = normalized.slice(1).match(/.{2}/g).map((part) => Math.round(parseInt(part, 16) * factor));
+  return `#${channels.map((part) => part.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function applyBackgroundTheme() {
+  const mode = uiState.backgroundMode;
+  const background = mode === 'black'
+    ? 'rgba(16,16,20,0.82)'
+    : mode === 'white'
+      ? '#ffffff'
+      : mode === 'transparent'
+        ? 'transparent'
+        : normalizeColor(uiState.backgroundColor, DEFAULT_BACKGROUND_COLOR);
+  const light = mode === 'white' || (mode === 'custom' && colorBrightness(background) >= 0.52);
+  document.documentElement.style.setProperty('--panel-background', background);
+  document.documentElement.style.setProperty('--panel-border', light ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.08)');
+  document.body.classList.toggle('light-background', light);
+  C_GRID = light ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.10)';
+  C_TEXT = light ? '#555555' : '#b8b8b8';
+  C_AVG = light ? '#555555' : '#e8e8e8';
+  C_MA5 = light ? '#a95700' : '#ff9f43';
+  C_MA10 = light ? '#00778a' : '#4dd0e1';
+  C_MA20 = light ? '#7d4fa3' : '#c88fff';
+  applyTradeColors();
+}
 
 function applyTradeColors() {
-  C_UP = normalizeColor(uiState.upColor, DEFAULT_UP_COLOR);
-  C_DOWN = normalizeColor(uiState.downColor, DEFAULT_DOWN_COLOR);
-  uiState.upColor = C_UP;
-  uiState.downColor = C_DOWN;
+  const selectedUp = normalizeColor(uiState.upColor, DEFAULT_UP_COLOR);
+  const selectedDown = normalizeColor(uiState.downColor, DEFAULT_DOWN_COLOR);
+  const light = document.body.classList.contains('light-background');
+  C_UP = light ? readableOnLightBackground(selectedUp) : selectedUp;
+  C_DOWN = light ? readableOnLightBackground(selectedDown) : selectedDown;
   document.documentElement.style.setProperty('--up-color', C_UP);
   document.documentElement.style.setProperty('--down-color', C_DOWN);
   const upInput = document.getElementById('settingsUpColor');
   const downInput = document.getElementById('settingsDownColor');
-  if (upInput) upInput.value = C_UP;
-  if (downInput) downInput.value = C_DOWN;
+  if (upInput) upInput.value = selectedUp;
+  if (downInput) downInput.value = selectedDown;
   const upValue = document.getElementById('settingsUpColorV');
   const downValue = document.getElementById('settingsDownColorV');
-  if (upValue) upValue.textContent = C_UP;
-  if (downValue) downValue.textContent = C_DOWN;
+  if (upValue) upValue.textContent = selectedUp;
+  if (downValue) downValue.textContent = selectedDown;
 }
 document.getElementById('settingsUpColor').addEventListener('input', (e) => {
   uiState.upColor = normalizeColor(e.target.value, DEFAULT_UP_COLOR);
@@ -1578,7 +1646,7 @@ document.getElementById('settingsDownColor').addEventListener('input', (e) => {
   if (lastQuotes) render(lastQuotes);
   if (chartCode && lastChartData) renderChart();
 });
-applyTradeColors();
+applyBackgroundTheme();
 const DEFAULT_CHART_SETTINGS = {
   maPeriods: [5, 10, 20],
   macd: { fast: 12, slow: 26, signal: 9 },
@@ -2286,7 +2354,7 @@ function drawCrosshair(ctx, w, h) {
   const cy = Math.min(Math.max(chartHover.y, yTop), yBot);
 
   ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.strokeStyle = document.body.classList.contains('light-background') ? 'rgba(0,0,0,0.48)' : 'rgba(255,255,255,0.55)';
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
   ctx.beginPath();

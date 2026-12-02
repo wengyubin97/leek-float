@@ -9,14 +9,14 @@
     body {
       font-family: 'Microsoft YaHei', 'PingFang SC', sans-serif;
       font-size: 12px;
-      color: #e8e8e8;
+      color: var(--text-primary, #e8e8e8);
     }
     #panel {
       position: relative;
       width: 100%;
       height: 100%;
-      background: rgba(16, 16, 20, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: var(--panel-background, rgba(16, 16, 20, 0.82));
+      border: 1px solid var(--panel-border, rgba(255, 255, 255, 0.08));
       border-radius: 8px;
       overflow: hidden;
       display: flex;
@@ -402,6 +402,81 @@
     #sparkSettings input[type="range"] { width: 90px; accent-color: #f0c828; }
     #sparkSettings input[type="color"] { width: 28px; height: 20px; padding: 0; border: 1px solid rgba(255,255,255,0.18); background: transparent; cursor: pointer; }
     #sparkSettings span { width: 26px; text-align: right; color: #e8e8e8; }
+
+    body.light-background { color: #252525; }
+    body.light-background #panel { border-color: rgba(0,0,0,0.18); }
+    body.light-background #titlebar { color: #555; }
+    body.light-background #titlebar button,
+    body.light-background #chartHeader button,
+    body.light-background #searchClose,
+    body.light-background #btnHelp,
+    body.light-background #btnSparkSet,
+    body.light-background #rangeClear { color: #555; }
+    body.light-background #titlebar button:hover,
+    body.light-background #chartHeader button:hover,
+    body.light-background #btnHelp:hover,
+    body.light-background #btnSparkSet:hover { background: rgba(0,0,0,0.08); color: #111; }
+    body.light-background #titlebar button.active,
+    body.light-background .group-row .pin.pinned { color: #8b6a00; }
+    body.light-background #chartHeader { color: #252525; border-color: rgba(0,0,0,0.12); }
+    body.light-background #chartTitle { color: #222; }
+    body.light-background #chartLegend,
+    body.light-background #chartInfo,
+    body.light-background #footer,
+    body.light-background #titlebar button { color: #555; }
+    body.light-background #settingsPanel,
+    body.light-background #chartSettings { background: rgba(255,255,255,0.96); color: #444; }
+    body.light-background .settings-head strong,
+    body.light-background .settings-section-title,
+    body.light-background .chart-settings-grid .setting-title { color: #303030; }
+    body.light-background .settings-section,
+    body.light-background #chartSettings,
+    body.light-background #sparkSettings,
+    body.light-background #addPanel,
+    body.light-background #searchBar,
+    body.light-background #confirmBar,
+    body.light-background #chartInfo { border-color: rgba(0,0,0,0.14); }
+    body.light-background #searchInput,
+    body.light-background .settings-row select,
+    body.light-background .chart-settings-grid input,
+    body.light-background .chart-settings-grid select,
+    body.light-background #chartPeriod,
+    body.light-background #chartPeriod option,
+    body.light-background #alertPanel select,
+    body.light-background #alertPanel input,
+    body.light-background #addPanel input {
+      background: rgba(255,255,255,0.82);
+      border-color: rgba(0,0,0,0.2);
+      color: #222;
+    }
+    body.light-background #rangeStats { background: rgba(255,255,255,0.96); color: #222; }
+    body.light-background #chartSettings .chart-settings-actions button { background: rgba(0,0,0,0.04); border-color: rgba(0,0,0,0.18); color: #444; }
+    body.light-background #chartSettings .chart-settings-actions button:hover { background: rgba(0,0,0,0.09); color: #111; }
+    body.light-background .group-row,
+    body.light-background .stock-row,
+    body.light-background #confirmBar,
+    body.light-background #helpPanel,
+    body.light-background #alertPanel,
+    body.light-background #sparkSettings { color: #333; }
+    body.light-background .group-row.group-header:hover,
+    body.light-background .stock-row:hover,
+    body.light-background .add-result:hover,
+    body.light-background .add-stock-row:hover { background: rgba(0,0,0,0.06); }
+    body.light-background .add-stock-row,
+    body.light-background #settingsPanel .settings-head strong,
+    body.light-background #helpPanel h4,
+    body.light-background .risk { color: #8b6a00; }
+    body.light-background .group-row .gmarker,
+    body.light-background .add-result .rcode,
+    body.light-background .add-hint,
+    body.light-background #rangeClear { color: #666; }
+    body.light-background .flat { color: #666; }
+    body.light-background #helpPanel b,
+    body.light-background .settings-section-title,
+    body.light-background .settings-row .setting-value,
+    body.light-background #sparkSettings span { color: #222; }
+    body.light-background #confirmNo { background: rgba(0,0,0,0.08); color: #222; }
+    body.light-background #list::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.18); }
   </style>
 </head>
 <body>
@@ -457,6 +532,7 @@
       <div class="settings-section">
         <div class="settings-section-title">窗口与列表</div>
         <div class="settings-row"><label>透明度 <input type="range" id="settingsOpacity" min="15" max="100" value="92" /><span class="setting-value" id="settingsOpacityV">92%</span></label></div>
+        <div class="settings-row"><label>背景 <select id="settingsBackgroundMode"><option value="black">黑色</option><option value="white">白色</option><option value="transparent">透明</option><option value="custom">自选颜色</option></select></label><label id="settingsBackgroundCustom"><span>颜色</span><input type="color" id="settingsBackgroundColor" value="#303036" /></label></div>
         <div class="settings-row"><label><input type="checkbox" id="settingsBw" /> 黑白模式</label></div>
         <div class="settings-row"><label>组排序 <select id="settingsGroupSort"><option value="default">默认</option><option value="percent">日涨跌幅</option><option value="speed1m">1分涨速</option></select></label><label>股排序 <select id="settingsStockSort"><option value="default">默认</option><option value="percent">日涨跌幅</option><option value="speed1m">1分涨速</option></select></label></div>
         <div class="settings-row"><label>缩略图行高 <input type="range" id="settingsSparkH" min="26" max="130" step="1" value="26" /><span class="setting-value" id="settingsSparkHV">1.0×</span></label></div>
@@ -522,7 +598,7 @@
       <p><b>图表与预警</b>：点击任意个股打开分时图/K线；分时图底部状态栏会扩高显示当前价格和涨跌幅，主图横向虚线标示价位；顶部下拉可切换 1/5/15/60/120 分钟、日/周/月 K。图表中按 ↑/↓ 或 W/S 可在当前分组的标的之间循环切换；按 ←/→ 或 A/D 可在分时、分钟K、日/周/月K周期之间循环切换。按住 Shift 依次点击两个分时点或两根 K 线，可统计首尾价格（K线按收盘价）的涨跌、区间最高最低、振幅和成交量；振幅以区间最早点位价格（K线以收盘价）为基准。再次 Shift+点击重选起点，× 清除。K线模式点击⚙可设置 MA、MACD、KDJ 参数，以及 0–3 个副图和每个副图的内容。滚轮缩放时间轴、按住拖动平移、鼠标悬停显示十字坐标与数据；点击右上角🔔可直接按当前图表价位设置预警。成交量副图显示实际成交量，涨跌色实心柱。顶部 ← 或 Esc 返回列表。</p>
       <p><b>自动分组</b>：应用会自动创建「warning」分组；预警条件成立时个股自动加入，条件失效且没有其它相关预警成立时自动移出。</p>
       <p><b>开板提示</b>：A股股价先触及涨停价、随后跌破涨停价时提醒；主板、ST、科创/创业板、北交所按对应涨跌停幅度计算，港股不参与。</p>
-      <p><b>显示</b>：底部滑杆调窗口透明度；标题栏「黑白」切换灰度模式；底部⚙可自定义涨色和跌色。</p>
+      <p><b>显示</b>：底部滑杆调窗口透明度；统一设置中可选择黑色、白色、透明或自定义窗口背景；标题栏「黑白」切换灰度模式；底部⚙可自定义背景色和涨跌颜色。</p>
       <p><b>托盘 / 快捷键</b>：Alt+Q 显示/隐藏悬浮窗；若当前组合键被占用，应用会提示并在底部显示状态；系统托盘左键切换、右键菜单退出；窗口内右键点击当前分组可复制该组股票名称、涨跌幅、价格和当前时间戳，也可刷新窗口。</p>
       <p><b>配置</b>：股票与分组数据保存在本地 userData 配置，不依赖 VSCode，随 exe 直接可用。</p>
     </div>
