@@ -1503,12 +1503,14 @@ const rangeStatsEl = document.getElementById('rangeStats');
 const rangeStatsTextEl = document.getElementById('rangeStatsText');
 
 function setFooterCurrentPrice(price, decimals, changePct) {
-  if (!Number.isFinite(price) || !Number.isFinite(changePct)) {
+  if (!Number.isFinite(price)) {
     clearFooterCurrentPrice();
     return;
   }
-  footerCurrentPriceEl.textContent = `现价 ${fmtPrice(price, decimals)} · ${sign(changePct)}${changePct.toFixed(2)}%`;
-  footerCurrentPriceEl.className = `footer-current-price ${clsOf(changePct)}`;
+  const changeLabel = Number.isFinite(changePct) ? ` · ${sign(changePct)}${changePct.toFixed(2)}%` : '';
+  const changeClass = Number.isFinite(changePct) ? clsOf(changePct) : 'flat';
+  footerCurrentPriceEl.textContent = `现价 ${fmtPrice(price, decimals)}${changeLabel}`;
+  footerCurrentPriceEl.className = `footer-current-price ${changeClass}`;
   footerEl.classList.add('has-current-price');
 }
 
