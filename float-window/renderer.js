@@ -43,6 +43,7 @@ async function loadLeekConfig() {
 let cfg = { stocks: [], groups: [], groupStocks: [], pinnedGroups: null, alerts: [] };
 loadLeekConfig().then(async (c) => {
   cfg = c;
+  ensureGroupsCollapsedByDefault(cfg.groups);
   const filePinsExist = Array.isArray(c.pinnedGroups);
   const pins = filePinsExist ? c.pinnedGroups : uiState.pinned;
   uiState.pinned = [...new Set(pins.filter((name) => c.groups.includes(name)))];
@@ -60,6 +61,7 @@ ipcRenderer.on('config-reloaded', async () => {
   cfg.stocks = c.stocks || [];
   cfg.groups = c.groups || [];
   cfg.groupStocks = c.groupStocks || [];
+  ensureGroupsCollapsedByDefault(cfg.groups);
   const hasFilePins = Array.isArray(c.pinnedGroups);
   const pins = hasFilePins ? c.pinnedGroups : uiState.pinned;
   uiState.pinned = [...new Set(pins.filter((name) => cfg.groups.includes(name)))];
@@ -148,6 +150,17 @@ function saveUIState() {
   } catch (err) {
     console.error('保存界面状态失败：', err.message);
   }
+}
+
+function ensureGroupsCollapsedByDefault(groups) {
+  let changed = false;
+  (Array.isArray(groups) ? groups : []).forEach((name) => {
+    if (!Object.prototype.hasOwnProperty.call(uiState.collapsed, name)) {
+      uiState.collapsed[name] = true;
+      changed = true;
+    }
+  });
+  if (changed) saveUIState();
 }
 
 // 涨跌速采样基准缓存
@@ -618,6 +631,8 @@ async function ensureWarningGroup() {
     if (!groups.includes(WARNING_GROUP)) {
       groups.push(WARNING_GROUP);
       arrs.push([]);
+      uiState.collapsed[WARNING_GROUP] = true;
+      saveUIState();
     }
     obj.groups = groups;
     obj.groupStocks = arrs;
@@ -1211,6 +1226,8 @@ addInput.addEventListener('keydown', (e) => {
         const arrs = obj.groupStocks || [];
         arrs.push([]);
         obj.groupStocks = arrs;
+        uiState.collapsed[name] = true;
+        saveUIState();
       }
     }).then(() => {
       closeAddPanel();
