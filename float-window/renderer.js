@@ -31,17 +31,25 @@ async function loadLeekConfig() {
       stocks: cfg.stocks || [],
       groups: cfg.groups || [],
       groupStocks: cfg.groupStocks || [],
+      pinnedGroups: Array.isArray(cfg.pinnedGroups) ? cfg.pinnedGroups : null,
       alerts: cfg.alerts || [],
     };
   } catch (err) {
     console.error('读取配置失败：', err.message);
-    return { stocks: [], groups: [], groupStocks: [], alerts: [] };
+    return { stocks: [], groups: [], groupStocks: [], pinnedGroups: null, alerts: [] };
   }
 }
 
-let cfg = { stocks: [], groups: [], groupStocks: [], alerts: [] };
-loadLeekConfig().then((c) => {
+let cfg = { stocks: [], groups: [], groupStocks: [], pinnedGroups: null, alerts: [] };
+loadLeekConfig().then(async (c) => {
   cfg = c;
+  const filePinsExist = Array.isArray(c.pinnedGroups);
+  const pins = filePinsExist ? c.pinnedGroups : uiState.pinned;
+  uiState.pinned = [...new Set(pins.filter((name) => c.groups.includes(name)))];
+  saveUIState();
+  if (!filePinsExist || uiState.pinned.length !== c.pinnedGroups.length) {
+    await writeLeekConfig((obj) => { obj.pinnedGroups = uiState.pinned.slice(); });
+  }
   tick();
 });
 
@@ -52,8 +60,14 @@ ipcRenderer.on('config-reloaded', async () => {
   cfg.stocks = c.stocks || [];
   cfg.groups = c.groups || [];
   cfg.groupStocks = c.groupStocks || [];
+  const hasFilePins = Array.isArray(c.pinnedGroups);
+  const pins = hasFilePins ? c.pinnedGroups : uiState.pinned;
+  uiState.pinned = [...new Set(pins.filter((name) => cfg.groups.includes(name)))];
+  cfg.pinnedGroups = uiState.pinned.slice();
+  saveUIState();
   cfg.alerts = c.alerts || [];
   cfg.drawings = c.drawings || [];
+  if (!hasFilePins) await writeLeekConfig((obj) => { obj.pinnedGroups = uiState.pinned.slice(); });
   warningGroupReady = false;
   alertPrev.clear();
   alertSatisfied.clear();
@@ -785,8 +799,9 @@ function moveGroup(name, direction) {
     const target = direction === 'up' ? index - 1 : index + 1;
     if (target < 0 || target >= uiState.pinned.length) return;
     [uiState.pinned[index], uiState.pinned[target]] = [uiState.pinned[target], uiState.pinned[index]];
-    saveUIState();
-    if (lastQuotes) render(lastQuotes);
+    persistPinnedGroups().then(() => {
+      if (lastQuotes) render(lastQuotes);
+    });
     return;
   }
   writeLeekConfig((obj) => {
@@ -831,8 +846,9 @@ document.getElementById('list').addEventListener('click', (e) => {
       const i = uiState.pinned.indexOf(name);
       if (i >= 0) uiState.pinned.splice(i, 1);
       else uiState.pinned.push(name);
-      saveUIState();
-      if (lastQuotes) render(lastQuotes);
+      persistPinnedGroups().then(() => {
+        if (lastQuotes) render(lastQuotes);
+      });
     }
     return;
   }
@@ -1006,6 +1022,8 @@ function deleteGroup(name) {
     });
     groups.splice(gi, 1);
     arrs.splice(gi, 1);
+    uiState.pinned = uiState.pinned.filter((group) => group !== name);
+    obj.pinnedGroups = uiState.pinned.slice();
     obj.alerts = (obj.alerts || []).map((a) =>
       a.autoGroup === name ? { ...a, autoGroup: '' } : a
     );
@@ -1092,9 +1110,15 @@ function writeLeekConfig(mutator) {
     cfg.stocks = obj.stocks || [];
     cfg.groups = obj.groups || [];
     cfg.groupStocks = obj.groupStocks || [];
+    cfg.pinnedGroups = Array.isArray(obj.pinnedGroups) ? obj.pinnedGroups : [];
     cfg.alerts = obj.alerts || [];
   });
   return writeQueue;
+}
+function persistPinnedGroups() {
+  const pinnedGroups = uiState.pinned.slice();
+  saveUIState();
+  return writeLeekConfig((obj) => { obj.pinnedGroups = pinnedGroups; });
 }
 
 // ---- 添加面板（添加股票/添加分组共用输入行） ----
@@ -1212,6 +1236,7 @@ addInput.addEventListener('keydown', (e) => {
       }
       const pi = uiState.pinned.indexOf(oldName);
       if (pi >= 0) uiState.pinned[pi] = newName;
+      obj.pinnedGroups = uiState.pinned.slice();
       saveUIState();
     }).then(() => {
       closeAddPanel();
