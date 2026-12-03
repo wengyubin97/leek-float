@@ -1563,6 +1563,7 @@ let lastChartData = null; // 最近一次拉取的图表数据（供十字坐标
 let lastGeom = null; // 最近一次绘制用到的几何信息（toX/toY/坐标域等）
 let chartHover = null; // { x, y } 鼠标位置（画布 CSS 像素）
 let rangeSelection = { mode: null, date: null, startKey: null, endKey: null };
+let rangeDragState = null;
 const chartCache = new Map(); // cached chart data by code and period
 const chartLoading = new Set();
 
@@ -2216,6 +2217,7 @@ function drawKline(ctx, w, h, bars, mode, total, dec, indicators, settings) {
 
 function resetRangeSelection() {
   rangeSelection = { mode: null, date: null, startKey: null, endKey: null };
+  rangeDragState = null;
   rangeStatsEl.style.display = 'none';
 }
 
@@ -2324,7 +2326,7 @@ function drawRangeSelection(ctx, width, data, mode) {
   });
   ctx.restore();
   if (end == null) {
-    rangeStatsTextEl.textContent = `起点 ${rangePointLabel(items[start], mode)} · 按住 Shift 点击终点`;
+    rangeStatsTextEl.textContent = `起点 ${rangePointLabel(items[start], mode)} · 按住 Shift 拖到终点`;
   } else {
     const stats = calculateRangeStats(data, mode, start, end);
     const dec = data.dec === undefined ? 2 : data.dec;
@@ -2636,11 +2638,17 @@ chartCanvas.addEventListener('pointerdown', (e) => {
     const item = items[geom.viewStart + chartIndexAtX(x, geom, rect.width)];
     if (!item) return;
     const key = rangePointKey(item, chartMode);
-    if (rangeSelection.startKey == null || rangeSelection.endKey != null) {
-      rangeSelection = { mode: chartMode, date: chartMode === 'minute' ? String(lastChartData.date || '') : null, startKey: key, endKey: null };
+    const date = chartMode === 'minute' ? String(lastChartData.date || '') : null;
+    const canCompleteExistingStart = rangeSelection.startKey != null && rangeSelection.endKey == null &&
+      rangeSelection.mode === chartMode && (chartMode !== 'minute' || rangeSelection.date === date);
+    if (!canCompleteExistingStart) {
+      rangeSelection = { mode: chartMode, date, startKey: key, endKey: null };
     } else {
       rangeSelection.endKey = key;
     }
+    rangeDragState = { pointerId: e.pointerId, mode: chartMode, date, startKey: rangeSelection.startKey };
+    chartHover = { x, y };
+    chartCanvas.setPointerCapture(e.pointerId);
     renderChart();
     return;
   }
@@ -2652,6 +2660,28 @@ chartCanvas.addEventListener('pointerdown', (e) => {
   chartCanvas.setPointerCapture(e.pointerId);
 });
 chartCanvas.addEventListener('pointermove', (e) => {
+  if (rangeDragState) {
+    if (!e.shiftKey) {
+      finishRangeDrag();
+      return;
+    }
+    const geom = lastGeom;
+    if (!geom || !lastChartData || chartMode !== rangeDragState.mode) {
+      finishRangeDrag();
+      return;
+    }
+    const rect = chartCanvas.getBoundingClientRect();
+    const x = Math.max(geom.padL, Math.min(rect.width - geom.padR, e.clientX - rect.left));
+    const y = Math.max(geom.padT, Math.min(geom.padT + geom.chartH, e.clientY - rect.top));
+    const items = chartMode === 'minute' ? lastChartData.points : lastChartData;
+    const item = items[geom.viewStart + chartIndexAtX(x, geom, rect.width)];
+    if (item) {
+      rangeSelection.endKey = rangePointKey(item, chartMode);
+      chartHover = { x, y };
+      renderChart();
+    }
+    return;
+  }
   if (!dragState) {
     const rect = chartCanvas.getBoundingClientRect();
     chartHover = { x: e.clientX - rect.left, y: e.clientY - rect.top };
@@ -2672,7 +2702,19 @@ chartCanvas.addEventListener('pointermove', (e) => {
   }
   if (lastChartData && chartCode) renderChart();
 });
+function finishRangeDrag() {
+  if (!rangeDragState) return;
+  const pointerId = rangeDragState.pointerId;
+  rangeDragState = null;
+  try {
+    if (chartCanvas.hasPointerCapture(pointerId)) chartCanvas.releasePointerCapture(pointerId);
+  } catch (err) {
+    /* ignore */
+  }
+  if (lastChartData && chartCode) renderChart();
+}
 const endDrag = (e) => {
+  finishRangeDrag();
   if (!dragState) return;
   dragState = null;
   try {
@@ -2683,8 +2725,12 @@ const endDrag = (e) => {
 };
 chartCanvas.addEventListener('pointerup', endDrag);
 chartCanvas.addEventListener('pointercancel', endDrag);
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Shift') finishRangeDrag();
+});
+window.addEventListener('blur', finishRangeDrag);
 chartCanvas.addEventListener('pointerleave', () => {
-  if (!dragState && chartHover) {
+  if (!dragState && !rangeDragState && chartHover) {
     chartHover = null;
     if (lastChartData && chartCode) renderChart();
   }
