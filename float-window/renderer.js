@@ -6,7 +6,7 @@ const path = require('path');
 
 const QUOTE_URL = 'https://qt.gtimg.cn/q=';
 const POLL_INTERVAL = 5000; // 行情轮询 5 秒
-const CHART_PERIODS = ['minute', 'm1', 'm5', 'm15', 'm60', 'm120', 'day', 'week', 'month'];
+const CHART_PERIODS = ['minute', 'm1', 'm5', 'm15', 'm30', 'm60', 'm120', 'day', 'week', 'month'];
 const SORT_MODES = ['default', 'percent', 'speed1m'];
 const BACKGROUND_MODES = ['black', 'white', 'transparent', 'custom'];
 const UP_COLOR_CLS = 'up';
@@ -1592,7 +1592,7 @@ let rangeDragState = null;
 const chartCache = new Map(); // cached chart data by code and period
 const chartLoading = new Set();
 
-const MINUTE_K_PERIODS = new Set(['m1', 'm5', 'm15', 'm60', 'm120']);
+const MINUTE_K_PERIODS = new Set(['m1', 'm5', 'm15', 'm30', 'm60', 'm120']);
 let C_UP = DEFAULT_UP_COLOR; // 涨色
 let C_DOWN = DEFAULT_DOWN_COLOR; // 跌色
 let C_AVG = '#e8e8e8'; // 均价线=白（与涨色区分）
@@ -1752,11 +1752,11 @@ function applyChartSettings(settings) {
 async function fetchChartData(code, mode) {
   const key = `${code}:${mode}`;
   const cached = chartCache.get(key);
-  // 缓存保鲜：分时 5s、1分钟K 15s、5/15分钟K 30s、其余 60s
+  // 缓存保鲜：分时 5s、1分钟K 15s、5/15/30分钟K 30s、其余 60s
   const ttl =
     mode === 'minute' ? POLL_INTERVAL :
     mode === 'm1' ? 15000 :
-    mode === 'm5' || mode === 'm15' ? 30000 : 60000;
+    mode === 'm5' || mode === 'm15' || mode === 'm30' ? 30000 : 60000;
   if (cached && Date.now() - cached.time < ttl) {
     return cached.data;
   }
