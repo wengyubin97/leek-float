@@ -166,6 +166,13 @@
       color: #b8b8b8;
     }
     #chartCanvas { flex: 1; width: 100%; min-height: 0; display: block; }
+    #volumeComparison { flex: 0 0 clamp(85px, 57%, 290px); min-height: 0; display: flex; flex-direction: column; border-top: 1px solid rgba(128, 128, 128, 0.3); }
+    #volumeComparison[hidden] { display: none; }
+    #volumeComparisonSummary { padding: 2px 10px; font-size: 10px; line-height: 14px; border-top: 1px solid rgba(128, 128, 128, 0.3); }
+    #volumeComparisonCanvas, #volumeChangeCanvas, #volumeRateCanvas { flex: 1; width: 100%; min-height: 0; display: block; }
+    #volumeRateCanvas { border-top: 1px solid rgba(128, 128, 128, 0.3); }
+    #minuteCrosshair { position: absolute; pointer-events: none; border-left: 1px dashed rgba(255,255,255,0.55); }
+    body.light-background #minuteCrosshair { border-color: rgba(0,0,0,0.48); }
     #rangeStats { display: none; position: absolute; z-index: 2; left: 8px; right: 8px; bottom: 22px; padding: 5px 20px 5px 7px; border: 1px solid rgba(240, 200, 40, 0.48); border-radius: 4px; background: rgba(16, 16, 20, 0.94); color: #e8e8e8; font-size: 10px; line-height: 1.5; }
     #rangeStatsText { white-space: pre-line; }
     #rangeClear { position: absolute; top: 2px; right: 4px; border: 0; background: transparent; color: #9a9a9a; font-size: 14px; cursor: pointer; }
@@ -523,6 +530,13 @@
       <canvas id="chartCanvas"></canvas>
       <div id="rangeStats"><span id="rangeStatsText"></span><button id="rangeClear" title="清除区间统计" aria-label="清除区间统计">×</button></div>
       <div id="chartInfo"></div>
+      <div id="volumeComparison" hidden>
+        <canvas id="volumeComparisonCanvas" role="img" aria-label="本日、上日和历史均线累计成交量"></canvas>
+        <div id="volumeComparisonSummary"></div>
+        <canvas id="volumeChangeCanvas" role="img" aria-label="同期放缩量百分比"></canvas>
+        <canvas id="volumeRateCanvas" role="img" aria-label="同期放缩量速率，百分点每分钟"></canvas>
+        <div id="minuteCrosshair" hidden></div>
+      </div>
     </div>
     <div id="addPanel">
       <input id="addInput" type="text" placeholder="输入股票名称/代码搜索" autocomplete="off" spellcheck="false" />
@@ -596,6 +610,9 @@
       <p><b>搜索</b>：点标题栏「⌕」或按 Ctrl+F，按名称、代码或拼音首字母筛选已有标的和分组（如上证指数输入 szzs）；Esc 关闭搜索。</p>
       <p><b>统一设置</b>：窗口右键选择「统一设置」，可集中设置透明度、黑白模式、排序、缩略图行高、涨跌颜色、全局快捷键和K线指标；底部⚙也可打开。</p>
       <p><b>分时缩略图</b>：每行内嵌当日分时图（0轴上方黄、下方蓝），每 5 秒刷新；窗口变宽时缩略图自动占用剩余空间，Y轴自动适配。</p>
+      <p><b>分时量对比</b>：分时图下方显示本交易日、上一交易日、最近最多 4 个已结束交易日的平均累计成交量，时间轴跟随分时主图缩放和平移。悬停时十字竖线贯穿主图、成交量柱和累计量图，显示该分钟的成交量、累计量、同期放缩量百分比和成交额差值。移开鼠标后恢复最新分时点。</p>
+      <p><b>同期放缩量曲线</b>：累计量图下方单独显示同期放缩量百分比。0% 上方黄色为放量，下方蓝色为缩量。各栏共用时间轴和十字线。</p>
+      <p><b>放缩量速率</b>：比较相邻分钟的同期放缩量百分比，单位为百分点/分钟。黄线表示比例正在上升，蓝线表示正在下降。午休和缺数据的时间段留空。</p>
       <p><b>图表与预警</b>：点击任意个股打开分时图/K线；分时图底部状态栏会扩高显示当前价格和涨跌幅，主图横向虚线标示价位；顶部下拉可切换 1/5/15/30/60/120 分钟、日/周/月 K。图表中按 ↑/↓ 或 W/S 可在当前分组的标的之间循环切换；按 ←/→ 或 A/D 可在分时、分钟K、日/周/月K周期之间循环切换。按住 Shift 在分时图或K线上按下并拖动，可实时框选区间并统计首尾涨跌、最高最低、振幅和成交量；松开鼠标或 Shift 完成。也可 Shift 单击设置起点，再 Shift 单击终点；K线首尾价格按收盘价计算。× 清除区间。K线模式点击⚙可设置 MA、MACD、KDJ 参数，以及 0–3 个副图和每个副图的内容。滚轮缩放时间轴、按住拖动平移、鼠标悬停显示十字坐标与数据；点击右上角🔔可直接按当前图表价位设置预警。成交量副图显示实际成交量，涨跌色实心柱。顶部 ← 或 Esc 返回列表。</p>
       <p><b>自动分组</b>：应用会自动创建「warning」分组；预警条件成立时个股自动加入，条件失效且没有其它相关预警成立时自动移出。</p>
       <p><b>开板提示</b>：A股股价先触及涨停价、随后跌破涨停价时提醒；主板、ST、科创/创业板、北交所按对应涨跌停幅度计算，港股不参与。</p>

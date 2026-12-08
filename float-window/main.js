@@ -502,6 +502,15 @@ ipcMain.handle('fetch-minute', async (_event, codes) => {
   if (Object.keys(errors).length) result.errors = errors;
   return result;
 });
+ipcMain.handle('fetch-minute-history', async (_event, code) => {
+  const query = `/appstock/app/day/query?code=${encodeURIComponent(code)}`;
+  const body = await requestTencentJsonWithFallback('五日分时', [
+    { host: 'ifzq.gtimg.cn', url: `https://ifzq.gtimg.cn${query}` },
+    { host: 'web.ifzq.gtimg.cn', url: `https://web.ifzq.gtimg.cn${query}` },
+  ], (response) => Array.isArray(response?.data?.[code]?.data));
+  return body.data[code].data;
+});
+
 ipcMain.handle('fetch-day-closes', async (_event, codes) => {
   const result = {};
   let idx = 0;

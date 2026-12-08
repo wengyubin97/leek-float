@@ -37,5 +37,6 @@
 - 悬浮窗功能清单（写进「?」帮助面板，改动时同步）：+股/+组 增删、分组置顶/重命名/折叠、组/股排序、分时缩略图（0轴上黄下蓝，⚙调宽高缩放）、点击个股开图表（分时/分钟K/日周月K、滚轮缩放、拖拽平移、十字坐标）、透明度滑杆、黑白模式、Alt+Q 显示隐藏、托盘、右键菜单。
 - Commit style：conventional commits（`feat:`/`fix:`/`docs:`/`chore:` + 中文描述），照 `git log` 写。
 - 每次修改代码后，自动执行相关语法检查/测试并完成编译；验证通过后立即创建 Git commit，不等待额外提醒。提交信息遵循上述 conventional commits 约定。
+- 每次代码修改验证通过后，自动关闭此项目正在运行的开发版悬浮窗，等待旧进程退出，再用项目自带的 `node_modules/electron/dist/electron.exe` 从 `float-window/` 启动，并确认新进程已运行。只处理此项目的 Electron 进程。
 - **Git 网络**：github.com 直连不通。全局代理 `http.proxy`/`https.proxy = http://127.0.0.1:7890`（Clash），fetch/push 走代理即可。
 - 用户实际配置在 `%APPDATA%\leek-fund-float\config.json`（dev 版当前在用）。

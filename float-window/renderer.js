@@ -1564,6 +1564,12 @@ function deleteAlert(al) {
 // ---- 图表视图（分时/日K/周K/月K） ----
 const chartView = document.getElementById('chartView');
 const chartCanvas = document.getElementById('chartCanvas');
+const volumeComparisonEl = document.getElementById('volumeComparison');
+const volumeComparisonCanvas = document.getElementById('volumeComparisonCanvas');
+const volumeChangeCanvas = document.getElementById('volumeChangeCanvas');
+const volumeRateCanvas = document.getElementById('volumeRateCanvas');
+const volumeComparisonSummary = document.getElementById('volumeComparisonSummary');
+const minuteCrosshairEl = document.getElementById('minuteCrosshair');
 const chartTitleEl = document.getElementById('chartTitle');
 const chartLegendEl = document.getElementById('chartLegend');
 const chartInfoEl = document.getElementById('chartInfo');
@@ -1607,6 +1613,7 @@ let chartHover = null; // { x, y } 鼠标位置（画布 CSS 像素）
 let rangeSelection = { mode: null, date: null, startKey: null, endKey: null };
 let rangeDragState = null;
 const chartCache = new Map(); // cached chart data by code and period
+const minuteHistoryCache = new Map();
 const chartLoading = new Set();
 
 const MINUTE_K_PERIODS = new Set(['m1', 'm5', 'm15', 'm30', 'm60', 'm120']);
@@ -1800,7 +1807,7 @@ async function fetchChartData(code, mode) {
             time: parts[0],
             price,
             volume: parseFloat(parts[2]) || 0,
-            amount: parseFloat(parts[3]) || 0,
+            amount: Number(parts[3]),
           });
         }
       }
@@ -1848,16 +1855,233 @@ async function fetchChartData(code, mode) {
   return data;
 }
 
-function setupCanvas() {
+function setupCanvas(canvas = chartCanvas) {
   const dpr = window.devicePixelRatio || 1;
-  const rect = chartCanvas.getBoundingClientRect();
-  chartCanvas.width = Math.max(1, Math.round(rect.width * dpr));
-  chartCanvas.height = Math.max(1, Math.round(rect.height * dpr));
-  const ctx = chartCanvas.getContext('2d');
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(rect.width * dpr));
+  canvas.height = Math.max(1, Math.round(rect.height * dpr));
+  const ctx = canvas.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, rect.width, rect.height);
   ctx.font = '10px "Microsoft YaHei", sans-serif';
   return { ctx, w: rect.width, h: rect.height };
+}
+
+function parseMinuteHistory(days, date) {
+  return days
+    .filter((day) => /^\d{8}$/.test(day.date) && day.date < date && Array.isArray(day.data))
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .map((day) => {
+      const points = new Map();
+      day.data.forEach((line) => {
+        const [time, , volumeText, amountText] = String(line).trim().split(/\s+/);
+        const volume = Number(volumeText);
+        if (/^\d{4}$/.test(time) && Number.isFinite(volume) && volume >= 0) {
+          points.set(time, { volume, amount: Number(amountText) });
+        }
+      });
+      return { date: day.date, points };
+    })
+    .filter((day) => day.points.size)
+    .slice(0, 4);
+}
+
+function loadMinuteHistory(code, date) {
+  if (!/^\d{8}$/.test(date)) return;
+  const cached = minuteHistoryCache.get(code);
+  if (cached?.date === date && (cached.days?.length || Date.now() - cached.time < 60000)) return;
+  const entry = { date, time: Date.now(), days: null };
+  minuteHistoryCache.set(code, entry);
+  ipcRenderer.invoke('fetch-minute-history', code).then((days) => {
+    entry.days = parseMinuteHistory(days, date);
+  }).catch(() => {
+    entry.days = [];
+  }).finally(() => {
+    if (chartCode === code && chartMode === 'minute' && lastChartData?.date === date &&
+        minuteHistoryCache.get(code) === entry) renderChart();
+  });
+}
+
+function volumeChangePercent(volume, previousVolume) {
+  return Number.isFinite(volume) && previousVolume > 0 ? (volume / previousVolume - 1) * 100 : null;
+}
+
+function volumeChangeRate(point, pct, priorPoint, priorPct) {
+  if (!priorPoint || !Number.isFinite(pct) || !Number.isFinite(priorPct)) return null;
+  const toMinute = (time) => Number(time.slice(0, 2)) * 60 + Number(time.slice(2));
+  return toMinute(point.time) - toMinute(priorPoint.time) === 1 ? pct - priorPct : null;
+}
+
+function volumeComparisonLabel(latest, previous, currency) {
+  const time = `${latest.time.slice(0, 2)}:${latest.time.slice(2)}`;
+  if (!previous) return `${time} 较上日同期暂无数据`;
+  const pct = volumeChangePercent(latest.volume, previous.volume);
+  const change = pct === null ? '量变化不可算' :
+    pct === 0 ? '成交量持平' : `${pct > 0 ? '放量' : '缩量'} ${Math.abs(pct).toFixed(2)}%`;
+  const amount = latest.amount - previous.amount;
+  const difference = Number.isFinite(amount) ?
+    ` · 成交额 ${amount < 0 ? '−' : '+'}${(Math.abs(amount) / 1e8).toFixed(2)} 亿${currency}` : '';
+  return `${time} 较上日 ${change}${difference}`;
+}
+
+function drawVolumeComparison(data, visible, toX, code, start) {
+  const cached = minuteHistoryCache.get(code);
+  const history = cached?.date === data.date ? cached.days : null;
+  const hoverIndex = chartHover ? chartIndexAtX(chartHover.x, lastGeom, chartCanvas.clientWidth) : -1;
+  const point = visible[hoverIndex] || data.points[data.points.length - 1];
+  const previous = history?.[0]?.points;
+  const hk = /^hk/i.test(code);
+  const unit = hk ? '股' : '手';
+  volumeComparisonSummary.textContent = history?.length ?
+    volumeComparisonLabel(point, previous.get(point.time), hk ? '港元' : '元') :
+    (history || !/^\d{8}$/.test(data.date) ? '暂无历史分时量' : '正在加载历史分时量…');
+  const changes = visible.map((point) => volumeChangePercent(point.volume, previous?.get(point.time)?.volume));
+  const priorPoint = data.points[start - 1];
+  const priorPct = priorPoint && volumeChangePercent(priorPoint.volume, previous?.get(priorPoint.time)?.volume);
+  const rates = visible.map((point, i) => volumeChangeRate(
+    point, changes[i], i > 0 ? visible[i - 1] : priorPoint, i > 0 ? changes[i - 1] : priorPct
+  ));
+  const change = setupCanvas(volumeChangeCanvas);
+  if (change.h > 8) {
+    drawVolumeChangeCurve(change.ctx, changes, hoverIndex, toX, 3, change.h - 2, 10, change.w - 10);
+  }
+  const rate = setupCanvas(volumeRateCanvas);
+  const timeAxisHeight = 12;
+  if (rate.h > 10) {
+    const value = rates[hoverIndex < 0 ? rates.length - 1 : hoverIndex];
+    rate.ctx.fillStyle = C_TEXT;
+    const label = Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(2)}` : '—';
+    rate.ctx.fillText(`速率 ${label} 个百分点/分钟`, 10, 10);
+  }
+  if (rate.h > timeAxisHeight + 15) {
+    drawVolumeChangeCurve(rate.ctx, rates, hoverIndex, toX, 13, rate.h - timeAxisHeight, 10, rate.w - 10, true);
+    const labelTime = (time) => `${time.slice(0, 2)}:${time.slice(2)}`;
+    const startLabel = labelTime(visible[0].time);
+    const endLabel = labelTime(visible[visible.length - 1].time);
+    rate.ctx.fillStyle = C_TEXT;
+    rate.ctx.fillText(startLabel, toX(0), rate.h - 2);
+    if (visible.length > 1) {
+      rate.ctx.fillText(endLabel, toX(visible.length - 1) - rate.ctx.measureText(endLabel).width, rate.h - 2);
+    }
+  } else if (rate.h > 17) {
+    drawVolumeChangeCurve(rate.ctx, rates, hoverIndex, toX, 11, rate.h - 2, 10, rate.w - 10, true);
+  }
+  const { ctx, w, h } = setupCanvas(volumeComparisonCanvas);
+  if (w < 40 || h < 19) return;
+  const times = visible.map((point) => point.time);
+  const series = [
+    { label: '本日', color: C_UP, values: visible.map((point) => point.volume) },
+  ];
+  if (previous) {
+    series.push({ label: '上日', color: C_DOWN, values: times.map((time) => previous.get(time)?.volume) });
+    if (history.length > 1) {
+      series.push({
+        label: `近${history.length}日均量`, color: C_TEXT, dash: [3, 2],
+        values: times.map((time) => {
+          const volumes = history.map((day) => day.points.get(time)?.volume);
+          if (volumes.every(Number.isFinite)) return volumes.reduce((sum, volume) => sum + volume, 0) / volumes.length;
+        }),
+      });
+    }
+  }
+  const top = 15;
+  const bottom = h - 3;
+  if (bottom <= top) return;
+  const left = 10;
+  const right = w - 10;
+  const max = Math.max(1, ...series.flatMap((line) => line.values.filter(Number.isFinite)));
+  const y = (value) => bottom - (bottom - top) * value / max;
+  ctx.strokeStyle = C_GRID;
+  [top, y(max / 2), bottom].forEach((level) => {
+    ctx.beginPath();
+    ctx.moveTo(left, level);
+    ctx.lineTo(right, level);
+    ctx.stroke();
+  });
+  let legendX = left;
+  series.forEach(({ label, color, dash, values }) => {
+    ctx.fillStyle = color;
+    const selected = values[hoverIndex];
+    const legend = hoverIndex < 0 ? label :
+      `${label} ${Number.isFinite(selected) ? formatRangeQuantity(selected) + unit : '—'}`;
+    ctx.fillText(legend, legendX, 11);
+    legendX += ctx.measureText(legend).width + 12;
+    ctx.strokeStyle = color;
+    ctx.setLineDash(dash || []);
+    ctx.beginPath();
+    // 各日按时间对齐，缺少的时间点不作零量处理。
+    let started = false;
+    values.forEach((value, index) => {
+      if (!Number.isFinite(value)) return;
+      if (started) ctx.lineTo(toX(index), y(value));
+      else ctx.moveTo(toX(index), y(value));
+      started = true;
+    });
+    ctx.stroke();
+    const markerIndex = hoverIndex >= 0 ? hoverIndex : times.length === 1 ? 0 : -1;
+    if (Number.isFinite(values[markerIndex])) {
+      ctx.beginPath();
+      ctx.arc(toX(markerIndex), y(values[markerIndex]), 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+  ctx.setLineDash([]);
+  ctx.fillStyle = C_TEXT;
+  const maxLabel = `${max >= 10000 ? `${(max / 10000).toFixed(1)}万` : Math.ceil(max)}${unit}`;
+  const maxLabelWidth = ctx.measureText(maxLabel).width;
+  if (right - maxLabelWidth >= legendX) ctx.fillText(maxLabel, right - maxLabelWidth, 11);
+}
+
+function drawVolumeChangeCurve(ctx, changes, hoverIndex, toX, top, bottom, left, right, isRate = false) {
+  const values = changes.filter(Number.isFinite);
+  if (!values.length) return;
+  const step = isRate ? 0.1 : 5;
+  const maxAbs = Number((Math.ceil(Math.max(step, ...values.map(Math.abs)) / step) * step).toFixed(1));
+  const zeroY = (top + bottom) / 2;
+  const toY = (pct) => zeroY - pct / maxAbs * (bottom - top) / 2;
+  const stroke = (x1, y1, x2, y2, color) => {
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.setLineDash([2, 3]);
+  stroke(left, zeroY, right, zeroY, C_TEXT);
+  ctx.setLineDash([]);
+  ctx.lineWidth = 2;
+  const color = (pct) => pct > 0 ? C_UP : pct < 0 ? C_DOWN : C_TEXT;
+  changes.forEach((value, index) => {
+    if (!Number.isFinite(value)) return;
+    const prev = changes[index - 1];
+    const x = toX(index);
+    const y = toY(value);
+    if (Number.isFinite(prev)) {
+      const prevX = toX(index - 1);
+      const prevY = toY(prev);
+      if (prev * value < 0) {
+        const crossX = prevX + (x - prevX) * prev / (prev - value);
+        stroke(prevX, prevY, crossX, zeroY, color(prev));
+        stroke(crossX, zeroY, x, y, color(value));
+      } else {
+        stroke(prevX, prevY, x, y, color(value || prev));
+      }
+    }
+    if (index === hoverIndex || (!Number.isFinite(prev) && !Number.isFinite(changes[index + 1]))) {
+      ctx.fillStyle = color(value);
+      ctx.beginPath();
+      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+  ctx.fillStyle = C_TEXT;
+  ctx.textAlign = 'right';
+  const suffix = isRate ? '' : '%';
+  if (bottom - top >= 28) ctx.fillText(`+${maxAbs}${suffix}`, right, top + 9);
+  if (!isRate || bottom - top >= 15) ctx.fillText(isRate ? '0' : '同期 0%', right, zeroY - 2);
+  if (bottom - top >= 28) ctx.fillText(`−${maxAbs}${suffix}`, right, bottom - 2);
+  ctx.restore();
 }
 
 /** 分时均价线系数：腾讯分钟成交额/量为累计值，均价=累计额/累计量（A股量单位为手需除100） */
@@ -2385,6 +2609,7 @@ function drawRangeSelection(ctx, width, data, mode) {
 /** 十字坐标轴（跟随鼠标，吸附最近的点，左侧标价 + 底部坐标栏显示数据） */
 function drawCrosshair(ctx, w, h) {
   const g = lastGeom;
+  minuteCrosshairEl.hidden = true;
   if (!g || !chartHover) {
     chartInfoEl.textContent = '';
     return;
@@ -2395,16 +2620,30 @@ function drawCrosshair(ctx, w, h) {
   const yBot = g.padT + g.chartH;
   // 竖线延伸到量柱基线（与成交量柱区域连通）
   const vLineEnd = g.volBase && g.volBase > yBot ? g.volBase : yBot;
+
+  if (g.mode === 'minute') {
+    const top = chartCanvas.offsetTop + yTop;
+    const rateHeight = volumeRateCanvas.clientHeight;
+    const bottom = volumeRateCanvas.offsetTop + volumeRateCanvas.clientTop + rateHeight - (rateHeight > 27 ? 12 : 2);
+    minuteCrosshairEl.style.left = `${chartCanvas.offsetLeft + cx}px`;
+    minuteCrosshairEl.style.top = `${top}px`;
+    minuteCrosshairEl.style.height = `${Math.max(vLineEnd, bottom - top)}px`;
+    minuteCrosshairEl.hidden = false;
+  }
+  chartInfoEl.textContent = g.infoLines(i).join(' ');
+  if (chartHover.inVolumeComparison) return;
   const cy = Math.min(Math.max(chartHover.y, yTop), yBot);
 
   ctx.save();
   ctx.strokeStyle = document.body.classList.contains('light-background') ? 'rgba(0,0,0,0.48)' : 'rgba(255,255,255,0.55)';
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(cx, yTop);
-  ctx.lineTo(cx, vLineEnd);
-  ctx.stroke();
+  if (g.mode !== 'minute') {
+    ctx.beginPath();
+    ctx.moveTo(cx, yTop);
+    ctx.lineTo(cx, vLineEnd);
+    ctx.stroke();
+  }
   ctx.beginPath();
   ctx.moveTo(g.padL, cy);
   ctx.lineTo(w - g.padR, cy);
@@ -2453,8 +2692,6 @@ function drawCrosshair(ctx, w, h) {
   ctx.fillStyle = pct >= 0 ? C_UP : C_DOWN;
   ctx.fillText(pctLabel, 4, pctBoxTop + 11);
 
-  // 底部坐标栏显示当前点数据
-  chartInfoEl.textContent = g.infoLines(i).join(' ');
 }
 
 async function drawChart() {
@@ -2471,6 +2708,7 @@ async function drawChart() {
     if (chartCode !== code || chartMode !== mode) return;
     console.error('图表数据获取失败', err.message);
     lastChartData = null;
+    volumeComparisonEl.hidden = true;
     rangeStatsEl.style.display = 'none';
     const { ctx, w } = setupCanvas();
     ctx.fillStyle = C_TEXT;
@@ -2484,6 +2722,7 @@ async function drawChart() {
   if (chartCode !== code || chartMode !== mode) return;
   if (!data || (mode === 'minute' && (!data.points || !data.points.length)) || (mode !== 'minute' && !data.length)) {
     lastChartData = null;
+    volumeComparisonEl.hidden = true;
     rangeStatsEl.style.display = 'none';
     const { ctx } = setupCanvas();
     ctx.fillStyle = C_TEXT;
@@ -2491,11 +2730,11 @@ async function drawChart() {
     return;
   }
   lastChartData = data;
+  if (mode === 'minute') loadMinuteHistory(code, data.date);
   renderChart();
 }
 function renderChart() {
   if (!chartCode || !lastChartData) return;
-  const { ctx, w, h } = setupCanvas();
   const mode = chartMode;
   const data = lastChartData;
   // 数据与当前周期类型不匹配（切换/打开期间的陈旧数据）→ 不绘制，避免崩溃
@@ -2504,6 +2743,9 @@ function renderChart() {
   } else {
     if (!Array.isArray(data) || !data.length) return;
   }
+  volumeComparisonEl.hidden = mode !== 'minute';
+  rangeStatsEl.style.bottom = `${22 + volumeComparisonEl.offsetHeight}px`;
+  const { ctx, w, h } = setupCanvas();
   if (mode === 'minute') {
     minuteMax = data.points.length;
     if (minuteCount === 0 || minuteCount > minuteMax) minuteCount = minuteMax;
@@ -2514,6 +2756,7 @@ function renderChart() {
     const visible = data.points.slice(start, end);
     drawMinute(ctx, w, h, { prevClose: data.prevClose, points: visible }, data.points.length, prevVol, data.dec);
     lastGeom.viewStart = start;
+    drawVolumeComparison(data, visible, lastGeom.toX, chartCode, start);
   } else {
     clearFooterCurrentPrice();
     klineMax = data.length;
@@ -2592,6 +2835,7 @@ function setChartPeriod(mode) {
   clearFooterCurrentPrice();
   resetRangeSelection();
   chartMode = mode;
+  volumeComparisonEl.hidden = true;
   uiState.chartPeriod = mode;
   saveUIState();
   minuteOffset = 0;
@@ -2611,6 +2855,7 @@ function switchChartPeriod(step) {
 }
 
 function openChart(code, name, groupName) {
+  volumeComparisonEl.hidden = true;
   resetRangeSelection();
   clearFooterCurrentPrice();
   if (groupName !== undefined) {
@@ -2771,12 +3016,21 @@ window.addEventListener('keyup', (e) => {
   if (e.key === 'Shift') finishRangeDrag();
 });
 window.addEventListener('blur', finishRangeDrag);
-chartCanvas.addEventListener('pointerleave', () => {
+function clearChartHover() {
   if (!dragState && !rangeDragState && chartHover) {
     chartHover = null;
     if (lastChartData && chartCode) renderChart();
   }
-});
+}
+chartCanvas.addEventListener('pointerleave', clearChartHover);
+for (const canvas of [volumeComparisonCanvas, volumeChangeCanvas, volumeRateCanvas]) {
+  canvas.addEventListener('pointermove', (e) => {
+    if (!chartCode || !lastChartData || chartMode !== 'minute') return;
+    chartHover = { x: e.clientX - chartCanvas.getBoundingClientRect().left, inVolumeComparison: true };
+    renderChart();
+  });
+  canvas.addEventListener('pointerleave', clearChartHover);
+}
 
 // 图表打开期间跟随轮询刷新（分时实时更新，K线走缓存重绘）
 setInterval(() => {
