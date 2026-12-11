@@ -2106,32 +2106,50 @@ function calcMinuteAverages(points, isIndex) {
     ? point.amount / point.volume / lotFactor : null);
 }
 
-function drawMinute(ctx, w, h, data, total, prevVol, dec) {
-  const { prevClose, points } = data;
+function drawMinute(ctx, w, h, data, points, prevVol, dec) {
+  const { prevClose } = data;
   const padL = 10;
   const padR = 10;
   const padT = 10;
   const volH = Math.round(h * 0.18);
-  const chartH = h - padT - volH - 22;
-  const midY = padT + chartH / 2;
+  const chartH = Math.max(1, h - padT - volH - 22);
   const pcts = points.map((p) => (p.price / prevClose - 1) * 100);
-  const maxAbs = Math.max(...pcts.map((v) => Math.abs(v)), 0.5);
-  const scale = chartH / 2 / maxAbs;
+  const prices = data.points.map((point) => point.price);
+  const high = Math.max(...prices);
+  const low = Math.min(...prices);
+  const flatPadding = high === low ? 10 ** -dec : 0;
+  const axisHigh = high + flatPadding;
+  const axisLow = low - flatPadding;
+  const scale = chartH / (axisHigh - axisLow);
   const toX = (i) => padL + (i / Math.max(points.length - 1, 1)) * (w - padL - padR);
-  const toY = (pct) => midY - pct * scale;
+  const toY = (price) => padT + (axisHigh - price) * scale;
 
   ctx.strokeStyle = C_GRID;
   ctx.lineWidth = 1;
-  [midY, midY - chartH / 4, midY + chartH / 4].forEach((y) => {
+  [0.25, 0.5, 0.75].forEach((fraction) => {
+    const y = padT + chartH * fraction;
     ctx.beginPath();
     ctx.moveTo(padL, y);
     ctx.lineTo(w - padR, y);
     ctx.stroke();
   });
+  const showPrevClose = prevClose >= axisLow && prevClose <= axisHigh;
+  if (showPrevClose) {
+    const y = toY(prevClose);
+    ctx.strokeStyle = C_TEXT;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(w - padR, y);
+    ctx.stroke();
+  }
 
   // 均价线（黄色）
   const avgPcts = new Array(points.length).fill(null);
   if (points.some((point) => Number.isFinite(point.avgPrice))) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, w - padL - padR, chartH);
+    ctx.clip();
     ctx.strokeStyle = C_AVG;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -2141,13 +2159,14 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
       const avgPct = (p.avgPrice / prevClose - 1) * 100;
       avgPcts[i] = avgPct;
       if (!started) {
-        ctx.moveTo(toX(i), toY(avgPct));
+        ctx.moveTo(toX(i), toY(p.avgPrice));
         started = true;
       } else {
-        ctx.lineTo(toX(i), toY(avgPct));
+        ctx.lineTo(toX(i), toY(p.avgPrice));
       }
     });
     ctx.stroke();
+    ctx.restore();
   }
 
   // 价格折线（按段涨跌着色）
@@ -2155,13 +2174,13 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
   for (let i = 0; i < points.length - 1; i++) {
     ctx.strokeStyle = pcts[i + 1] >= pcts[i] ? C_UP : C_DOWN;
     ctx.beginPath();
-    ctx.moveTo(toX(i), toY(pcts[i]));
-    ctx.lineTo(toX(i + 1), toY(pcts[i + 1]));
+    ctx.moveTo(toX(i), toY(points[i].price));
+    ctx.lineTo(toX(i + 1), toY(points[i + 1].price));
     ctx.stroke();
   }
   const lastPct = pcts[pcts.length - 1];
   const currentPrice = points[points.length - 1].price;
-  const currentPriceY = toY(lastPct);
+  const currentPriceY = toY(currentPrice);
   const currentPriceColor = lastPct >= 0 ? C_UP : C_DOWN;
   setFooterCurrentPrice(currentPrice, dec, lastPct);
   ctx.save();
@@ -2177,16 +2196,16 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
 
   ctx.fillStyle = lastPct >= 0 ? C_UP : C_DOWN;
   ctx.beginPath();
-  ctx.arc(toX(points.length - 1), toY(lastPct), 2.2, 0, Math.PI * 2);
+  ctx.arc(toX(points.length - 1), currentPriceY, 2.2, 0, Math.PI * 2);
   ctx.fill();
 
   // 左侧标注 MAX/MIN/0
   ctx.fillStyle = C_TEXT;
-  const maxPct = Math.max(...pcts);
-  const minPct = Math.min(...pcts);
-  ctx.fillText(`MAX ${maxPct >= 0 ? '+' : ''}${maxPct.toFixed(2)}%`, padL, Math.max(8, toY(maxPct) - 4));
-  ctx.fillText(`MIN ${minPct >= 0 ? '+' : ''}${minPct.toFixed(2)}%`, padL, Math.min(h - volH - 12, toY(minPct) + 10));
-  ctx.fillText('0', padL, Math.min(h - volH - 12, midY + 10));
+  const maxPct = (high / prevClose - 1) * 100;
+  const minPct = (low / prevClose - 1) * 100;
+  ctx.fillText(`MAX ${sign(maxPct)}${maxPct.toFixed(2)}%`, padL, Math.max(8, toY(high) - 4));
+  ctx.fillText(`MIN ${sign(minPct)}${minPct.toFixed(2)}%`, padL, Math.min(h - volH - 12, toY(low) + 10));
+  if (showPrevClose) ctx.fillText('0%', padL, Math.min(h - volH - 12, toY(prevClose) + 10));
 
   // 分时量柱（差分，黄涨蓝跌）
   const volBase = h - 18;
@@ -2215,7 +2234,7 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
     ctx.fillText(`${t.slice(0, 2)}:${t.slice(2, 4)}`, toX(i) - 12, h - 6);
   });
 
-  chartLegendEl.textContent = `显示 ${points.length}/${total} · 昨收 ${fmtPrice(prevClose, dec)}  ${lastPct >= 0 ? '+' : ''}${lastPct.toFixed(2)}%`;
+  chartLegendEl.textContent = `显示 ${points.length}/${data.points.length} · 昨收 ${fmtPrice(prevClose, dec)}  ${lastPct >= 0 ? '+' : ''}${lastPct.toFixed(2)}%`;
 
   lastGeom = {
     mode: 'minute',
@@ -2230,7 +2249,7 @@ function drawMinute(ctx, w, h, data, total, prevVol, dec) {
     pcts,
     avgPcts,
     toX,
-    valueOfY: (y) => prevClose * (1 + (midY - y) / scale / 100),
+    valueOfY: (y) => axisHigh - (y - padT) / scale,
     infoLines: (i) => {
       const p = points[i];
       const pct = (p.price / prevClose - 1) * 100;
@@ -2753,7 +2772,7 @@ function renderChart() {
     const start = Math.max(0, end - minuteCount);
     const prevVol = start > 0 ? data.points[start - 1].volume || 0 : 0;
     const visible = data.points.slice(start, end);
-    drawMinute(ctx, w, h, { prevClose: data.prevClose, points: visible }, data.points.length, prevVol, data.dec);
+    drawMinute(ctx, w, h, data, visible, prevVol, data.dec);
     lastGeom.viewStart = start;
     drawVolumeComparison(data, visible, lastGeom.toX, chartCode, start);
   } else {
