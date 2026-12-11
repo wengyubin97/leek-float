@@ -1,6 +1,6 @@
 const { ipcRenderer } = require('electron');
 const axios = require('axios');
-const { decode, encode } = require('iconv-lite');
+const { encode } = require('iconv-lite');
 const fs = require('fs');
 const path = require('path');
 
@@ -249,8 +249,7 @@ function calcLimitUp(code, name, yestclose) {
 
 async function fetchQuotes(codes) {
   // 行情走主进程 IPC（renderer XHR 受 CORS 限制，qt.gtimg.cn 会 Network Error）
-  const buf = await ipcRenderer.invoke('fetch-quotes', codes);
-  const data = JSON.parse(decode(Buffer.from(buf), 'GBK'));
+  const data = await ipcRenderer.invoke('fetch-quotes', codes);
   return codes.map((code) => {
     const arr = data[code.toLowerCase()];
     if (!arr) return null;
@@ -1162,7 +1161,7 @@ function closeAddPanel() {
   addResults.innerHTML = '';
 }
 
-const ALLOWED_MARKETS = new Set(['sh', 'sz', 'bj', 'hk']);
+const ALLOWED_MARKETS = new Set(['sh', 'sz', 'bj', 'hk', 'em2']);
 async function searchStocks(keyword) {
   // 搜索走主进程 IPC（renderer 的 XHR 受 CORS 限制，proxy.finance.qq.com 会 Network Error）
   const stockArr = await ipcRenderer.invoke('search-stocks', keyword);
@@ -1813,7 +1812,7 @@ async function fetchChartData(code, mode) {
       }
     });
     // 指数的成交额/量是成分股汇总值，不能用它们的比值计算指数均价。
-    const isIndex = /^(?:sh000|sz399)\d{3}$/i.test(code) || !!(stock && stock.introduce);
+    const isIndex = /^(?:(?:sh000|sz399)\d{3}|em2\d{6})$/i.test(code) || !!(stock && stock.introduce);
     const averages = calcMinuteAverages(points, isIndex);
     points.forEach((point, i) => { point.avgPrice = averages[i]; });
     data = { prevClose, points, date: (stock && stock.data && stock.data.date) || '', dec: priceDec(points.length ? list[points.length - 1].split(/\s+/)[1] : '', code, chartName) };

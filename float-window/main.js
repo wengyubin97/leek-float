@@ -173,11 +173,14 @@ function parseEastmoneySearch(body) {
     const code = String(item.Code || (item.QuoteID || '').split('.')[1] || '');
     const marketId = String(item.MktNum || (item.QuoteID || '').split('.')[0] || '');
     let market = marketId === '1' ? 'sh' : marketId === '0' ? 'sz' : marketId === '116' ? 'hk' : '';
+    if (marketId === '2' && /^\d{6}$/.test(code) && (item.SecurityTypeName === '指数' || String(item.SecurityType) === '11')) {
+      market = 'em2';
+    }
     if (market === 'sz' && (/北交所|北证/.test(String(item.SecurityTypeName || '')) || /^(4|8|920)/.test(code))) {
       market = 'bj';
     }
     return [market, code, decodeEscapedText(item.Name || code)];
-  }).filter(([market, code]) => ['sh', 'sz', 'bj', 'hk'].includes(market) && !!code);
+  }).filter(([market, code]) => market && code);
 }
 
 async function requestTencentJson(url, timeout = 8000, referrer = 'https://gu.qq.com/') {
@@ -214,7 +217,7 @@ async function requestTencentJsonWithFallback(label, endpoints, isValid) {
   const errors = [];
   for (const endpoint of endpoints) {
     try {
-      const body = await requestTencentJson(endpoint.url);
+      const body = await requestTencentJson(endpoint.url, 8000, endpoint.referrer);
       if (!isValid(body)) throw new Error('接口返回结构不完整');
       return body;
     } catch (err) {
@@ -466,8 +469,77 @@ async function importConfig() {
   }
 }
 
-// 腾讯行情（走主进程 Node http，绕过 renderer 的 CORS/Network Error）
-ipcMain.handle('fetch-quotes', async (_event, codes) => {
+function eastmoneyIndexSecid(code) {
+  return /^em2\d{6}$/i.test(code) ? `2.${code.slice(3)}` : null;
+}
+
+function requestEastmoneyMarket(path, params, hosts, isValid) {
+  const query = new URLSearchParams(params);
+  return requestTencentJsonWithFallback('东方财富行情', hosts.map((host) => ({
+    host, url: `https://${host}/api/qt/${path}?${query}`, referrer: 'https://quote.eastmoney.com/',
+  })), (body) => isValid(body?.data)).then((body) => body.data);
+}
+
+async function fetchEastmoneyIndexQuotes(secids) {
+  const data = await requestEastmoneyMarket('ulist.np/get', {
+    secids: secids.join(','), fields: 'f2,f12,f13,f14,f18', fltt: '2',
+  }, ['push2.eastmoney.com', '82.push2.eastmoney.com'], (data) => Array.isArray(data?.diff));
+  return Object.fromEntries(data.diff
+    .filter((row) => Number(row.f13) === 2 && /^\d{6}$/.test(row.f12) && Number(row.f2) > 0)
+    .map((row) => [`em2${row.f12}`, [null, row.f14, row.f12, row.f2, row.f18]]));
+}
+
+async function fetchEastmoneyIndexTrends(secid, days) {
+  const hosts = days === 1
+    ? ['push2.eastmoney.com', 'push2his.eastmoney.com']
+    : ['push2his.eastmoney.com'];
+  const data = await requestEastmoneyMarket('stock/trends2/get', {
+    secid, ndays: String(days), iscr: '0', fields1: 'f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13',
+    fields2: 'f51,f52,f53,f54,f55,f56,f57,f58',
+  }, hosts, (data) => Array.isArray(data?.trends) && data.trends.length > 0);
+  const byDate = new Map();
+  for (const row of data.trends) {
+    const [stamp, , close, , , volume, amount] = row.split(',');
+    const time = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(stamp);
+    if (!time || !(Number(close) > 0) || !Number.isFinite(Number(volume)) || !Number.isFinite(Number(amount))) continue;
+    const [, year, month, day, hour, minute] = time;
+    const hhmm = hour + minute;
+    if (hhmm < '0930') continue;
+    const date = year + month + day;
+    if (!byDate.has(date)) byDate.set(date, new Map());
+    byDate.get(date).set(hhmm, { close, volume: Number(volume), amount: Number(amount) });
+  }
+  // 东方财富给逐分钟量额，分时界面使用从开盘开始的累计量额。
+  const series = Array.from(byDate, ([date, points]) => {
+    let volume = 0;
+    let amount = 0;
+    const data = Array.from(points).sort(([a], [b]) => a.localeCompare(b)).map(([time, point]) => {
+      volume += point.volume;
+      amount += point.amount;
+      return `${time} ${point.close} ${volume} ${amount}`;
+    });
+    return { date, data };
+  }).sort((a, b) => b.date.localeCompare(a.date));
+  if (!series.length) throw new Error('东方财富没有返回有效的分时数据');
+  return { series, prevClose: data.preClose ?? data.prePrice };
+}
+
+async function fetchEastmoneyIndexKline(secid, period, limit = 320) {
+  const klt = { day: 101, week: 102, month: 103 }[period] ?? Number(period.slice(1));
+  if (![1, 5, 15, 30, 60, 120, 101, 102, 103].includes(klt)) throw new Error('不支持此 K 线周期');
+  const data = await requestEastmoneyMarket('stock/kline/get', {
+    secid, klt: String(klt), lmt: String(limit), end: '20500101', fqt: '0',
+    fields1: 'f1,f2,f3,f4,f5,f6', fields2: 'f51,f52,f53,f54,f55,f56,f57',
+  }, ['push2his.eastmoney.com'], (data) => Array.isArray(data?.klines));
+  return data.klines.map((row) => {
+    const fields = row.split(',');
+    if (period.startsWith('m') && period !== 'month') fields[0] = fields[0].replace(/\D/g, '');
+    return fields;
+  });
+}
+
+// 腾讯行情用主进程 HTTP 请求并强制 IPv4。
+async function fetchTencentQuotes(codes) {
   const resp = await quoteAxios.get('http://qt.gtimg.cn/q=', {
     responseType: 'arraybuffer',
     params: { q: codes.join(','), fmt: 'json' },
@@ -476,7 +548,19 @@ ipcMain.handle('fetch-quotes', async (_event, codes) => {
     proxy: false,
     family: 4, // 强制 IPv4（本机 DNS 仅返回 IPv6 导致 getaddrinfo 失败）
   });
-  return resp.data; // Buffer
+  return JSON.parse(iconv.decode(resp.data, 'gbk'));
+}
+
+ipcMain.handle('fetch-quotes', async (_event, codes) => {
+  const tencent = codes.filter((code) => !eastmoneyIndexSecid(code));
+  const eastmoney = codes.map(eastmoneyIndexSecid).filter(Boolean);
+  const requests = [];
+  if (tencent.length) requests.push(fetchTencentQuotes(tencent));
+  if (eastmoney.length) requests.push(fetchEastmoneyIndexQuotes(eastmoney));
+  const results = await Promise.allSettled(requests);
+  const available = results.filter((result) => result.status === 'fulfilled');
+  if (!available.length && results.length) throw results[0].reason;
+  return Object.assign({}, ...available.map((result) => result.value));
 });
 
 // 分时数据（每只股一次请求，并发拉取；供列表缩略图）
@@ -488,6 +572,12 @@ ipcMain.handle('fetch-minute', async (_event, codes) => {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
+        const secid = eastmoneyIndexSecid(code);
+        if (secid) {
+          const { series, prevClose } = await fetchEastmoneyIndexTrends(secid, 1);
+          result[code] = { data: { [code]: { data: series[0], qt: { [code]: [null, null, null, null, prevClose] } } } };
+          continue;
+        }
         // The web.ifzq minute endpoint returns 501; keep ifzq first and use the QQ proxy host as fallback.
         result[code] = await requestTencentJsonWithFallback('分时', [
           { host: 'ifzq.gtimg.cn', url: `https://ifzq.gtimg.cn/appstock/app/minute/query?code=${encodeURIComponent(code)}` },
@@ -503,6 +593,8 @@ ipcMain.handle('fetch-minute', async (_event, codes) => {
   return result;
 });
 ipcMain.handle('fetch-minute-history', async (_event, code) => {
+  const secid = eastmoneyIndexSecid(code);
+  if (secid) return (await fetchEastmoneyIndexTrends(secid, 5)).series;
   const query = `/appstock/app/day/query?code=${encodeURIComponent(code)}`;
   const body = await requestTencentJsonWithFallback('五日分时', [
     { host: 'ifzq.gtimg.cn', url: `https://ifzq.gtimg.cn${query}` },
@@ -518,6 +610,11 @@ ipcMain.handle('fetch-day-closes', async (_event, codes) => {
     while (idx < codes.length) {
       const code = codes[idx++];
       try {
+        const secid = eastmoneyIndexSecid(code);
+        if (secid) {
+          result[code] = (await fetchEastmoneyIndexKline(secid, 'day', 60)).map((row) => Number(row[2])).filter(Number.isFinite);
+          continue;
+        }
         const param = `${code},day,,,60,qfq`;
         const body = await requestTencentJsonWithFallback('日 K 线', [
           { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${param}` },
@@ -534,6 +631,8 @@ ipcMain.handle('fetch-day-closes', async (_event, codes) => {
   return result;
 });
 ipcMain.handle('fetch-kline', async (_event, { code, period }) => {
+  const secid = eastmoneyIndexSecid(code);
+  if (secid) return { data: { [code]: { [period]: await fetchEastmoneyIndexKline(secid, period) } } };
   const param = `${code},${period},,,320,qfq`;
   return requestTencentJsonWithFallback(`${period} K 线`, [
     { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param=${param}` },
@@ -541,6 +640,8 @@ ipcMain.handle('fetch-kline', async (_event, { code, period }) => {
   ], (body) => hasKlinePayload(body, code, period));
 });
 ipcMain.handle('fetch-mkline', async (_event, { code, period }) => {
+  const secid = eastmoneyIndexSecid(code);
+  if (secid) return { data: { [code]: { [period]: await fetchEastmoneyIndexKline(secid, period) } } };
   const param = `${code},${period},,320`;
   return requestTencentJsonWithFallback(`${period} 分钟 K 线`, [
     { host: 'proxy.finance.qq.com', url: `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param=${param}` },
